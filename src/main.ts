@@ -39,6 +39,7 @@ import {
   tuning,
   LAPS,
   MAX_KARTS,
+  EASY,
   driftLevel,
   type Input,
   type Kart,
@@ -71,14 +72,38 @@ const RAIL = ["#f0c94a", "#ece9d8"];
 const CHEVRONS = [-9, -1, 7];
 // Drift spark colours by charge: warming up, small boost, big boost.
 const SPARKS = [0xeef2e6, 0x6cc6ff, 0xffa24a];
+/** Default karts in a solo practice race; online rooms hold up to MAX_KARTS. */
+const SOLO_KARTS = 8;
 const soloTrackKey = "slipstream-track";
+/** Saved player options: solo bots and easy mode, and the camera view. */
+const optionsKey = "slipstream-options";
+interface Options {
+  /** Computer karts in a solo race (0 to MAX_KARTS - 1). */
+  bots: number;
+  /** Solo easy mode: guard rails, 70 km/h and a longer countdown. */
+  easy: boolean;
+  /** Kart-up camera (turns so the kart drives up the screen). null = not
+   * chosen yet: on in easy mode, off otherwise. */
+  kartUp: boolean | null;
+}
+const loadOptions = (): Options => {
+  const options: Options = { bots: SOLO_KARTS - 1, easy: false, kartUp: null };
+  try {
+    const data = JSON.parse(localStorage.getItem(optionsKey) || "{}");
+    if (Number.isInteger(data?.bots))
+      options.bots = Math.max(0, Math.min(MAX_KARTS - 1, data.bots));
+    if (typeof data?.easy === "boolean") options.easy = data.easy;
+    if (typeof data?.kartUp === "boolean") options.kartUp = data.kartUp;
+  } catch {
+    /* Storage may be disabled: use the defaults. */
+  }
+  return options;
+};
 const colors = [
   0xffd35a, 0x70bfff, 0xe97262, 0x91c876, 0xb38cde, 0xe7eee2, 0xec91b4,
   0x64d7c4, 0xf08a3c, 0x4b63d6,
 ];
 const cssColors = colors.map((c) => `#${c.toString(16).padStart(6, "0")}`);
-/** Karts in a solo practice race; online rooms hold up to MAX_KARTS. */
-const SOLO_KARTS = 8;
 const noResults: RaceResults = {
   rows: [],
   fastestLap: null,
@@ -200,6 +225,7 @@ class Race extends Phaser.Scene {
   track: Track = defaultTrack;
   // The solo choice; online rooms use whatever the host picked.
   soloTrack: Track = defaultTrack;
+  options: Options = loadOptions();
   trackImage!: Phaser.GameObjects.Image;
   deck?: Phaser.GameObjects.Image;
   constructor() {
@@ -220,16 +246,16 @@ class Race extends Phaser.Scene {
       this.add.graphics().setDepth(7.5),
     ];
     this.makeKarts();
-    this.setTrack(this.soloTrack, true);
+    this.setTrack(this.soloTrack, true, this.options.easy);
     this.sprites = colors.map((_, id) =>
       this.add
         .image(0, 0, `kart-${id}`)
         .setDepth(5)
-        .setVisible(id < SOLO_KARTS),
+        .setVisible(id < this.soloKarts),
     );
     this.cameras.main.setRoundPixels(true);
     this.keys = this.input.keyboard!.addKeys(
-      "W,A,S,D,UP,DOWN,LEFT,RIGHT,SPACE,R,ESC,ENTER,F2,M",
+      "W,A,S,D,UP,DOWN,LEFT,RIGHT,SPACE,R,ESC,ENTER,F2,M,V",
     ) as typeof this.keys;
     this.input.keyboard!.addCapture(["SPACE", "UP", "DOWN", "LEFT", "RIGHT"]);
     // Spectator camera: every tap counts, however short (see update()).
@@ -283,22 +309,60 @@ class Race extends Phaser.Scene {
       this.deck = this.add
         .image(track.bridge.x, track.bridge.y, `deck-${key}`)
         .setDepth(7);
-    // The turning camera of easy mode shows past the edge of the map, so it
-    // is not held inside it and the surroundings carry on in the same colour.
-    if (easy) this.cameras.main.removeBounds();
-    else this.cameras.main.setBounds(0, 0, WORLD.width, WORLD.height);
+    this.fitCamera();
     this.cameras.main.setBackgroundColor(
       track.theme === "street" ? "#8e908a" : "#6e834c",
     );
     this.sim?.destroy();
-    this.sim = new Simulation(SOLO_KARTS, new Set([0]), track);
+    this.sim = this.soloSim();
     const grid = track.gridPosition(0);
     this.cameras.main.centerOn(grid.x, grid.y);
     try {
-      this.records = readRecords(localStorage, track.id);
+      this.records = readRecords(localStorage, this.recordId);
     } catch {
       this.records = { lap: null, race: null };
     }
+  }
+  get soloKarts() {
+    return this.options.bots + 1;
+  }
+  /** A fresh solo race on the current track with the chosen bots. */
+  soloSim() {
+    return new Simulation(
+      this.soloKarts,
+      new Set([0]),
+      this.track,
+      LAPS,
+      false,
+      this.easy,
+    );
+  }
+  /** Solo lap records: easy mode keeps its own. */
+  get recordId() {
+    return this.track.id + (this.easy ? "-easy" : "");
+  }
+  /** Whether the camera turns so the kart drives up the screen. */
+  get kartUp() {
+    return this.options.kartUp ?? this.easy;
+  }
+  saveOptions() {
+    try {
+      localStorage.setItem(optionsKey, JSON.stringify(this.options));
+    } catch {
+      /* The choice still applies for this visit. */
+    }
+  }
+  setKartUp(on: boolean) {
+    this.options.kartUp = on;
+    this.saveOptions();
+    this.fitCamera();
+  }
+  /** The turning camera shows past the edge of the map, so it is not held
+   * inside it and the surroundings carry on in the same colour. */
+  fitCamera() {
+    const { WORLD } = this.track;
+    if (this.easy || this.kartUp) this.cameras.main.removeBounds();
+    else this.cameras.main.setBounds(0, 0, WORLD.width, WORLD.height);
   }
   /** The stretch of road on top of the bridge, drawn on any canvas. */
   paintDeck(c: CanvasRenderingContext2D, half: number) {
@@ -755,7 +819,12 @@ class Race extends Phaser.Scene {
   }
   garage() {
     this.state = "garage";
-    this.openMenu("SLIPSTREAM", `8 KARTS  /  ${LAPS} LAPS`, "main")
+    const { bots, easy } = this.options;
+    this.openMenu(
+      "SLIPSTREAM",
+      `${this.soloKarts} KART${this.soloKarts === 1 ? "" : "S"}  /  ${LAPS} LAPS${easy ? "  /  EASY" : ""}`,
+      "main",
+    )
       .button("SOLO PRACTICE", () => this.start(), {
         primary: true,
         key: "ENTER",
@@ -771,10 +840,31 @@ class Race extends Phaser.Scene {
           } catch {
             /* The choice still applies for this visit. */
           }
-          this.setTrack(this.soloTrack);
+          this.setTrack(this.soloTrack, false, easy);
           this.garage();
         },
         { key: `${this.track.name}  \u25B8` },
+      )
+      .button(
+        "BOTS",
+        () => {
+          this.options.bots = (bots + 1) % MAX_KARTS;
+          this.saveOptions();
+          this.setTrack(this.track, true, easy);
+          this.sprites.forEach((s, i) => s.setVisible(i < this.soloKarts));
+          this.garage();
+        },
+        { key: `${bots === 0 ? "NONE" : bots}  \u25B8` },
+      )
+      .button(
+        "EASY MODE",
+        () => {
+          this.options.easy = !easy;
+          this.saveOptions();
+          this.setTrack(this.track, false, !easy);
+          this.garage();
+        },
+        { key: `${easy ? "ON" : "OFF"}  \u25B8` },
       )
       .button("RACE WITH FRIENDS", () => this.openOnline(), { key: "M" })
       .button("SETTINGS", () => this.settings(() => this.garage()));
@@ -792,6 +882,13 @@ class Race extends Phaser.Scene {
       .toggle("MUTE ALL SOUND", audio.settings.muted, (muted) =>
         audio.set({ muted }),
       )
+      .heading("VIEW")
+      .toggle(
+        "KART-UP CAMERA (TURNS WITH YOUR KART)  [V]",
+        this.kartUp,
+        (on) => this.setKartUp(on),
+        "view",
+      )
       .heading("CONTROLS")
       .keys([
         ["W / ↑", "ACCELERATE"],
@@ -800,6 +897,7 @@ class Race extends Phaser.Scene {
         ["SPACE", "HOLD TO SLIDE, RELEASE TO GRIP"],
         ["DRIFT BOOST", "SLIDE THROUGH A TURN, LET GO FOR A KICK"],
         ["R", "RESET TO TRACK (1.5s PENALTY)"],
+        ["V", "SWITCH CAMERA VIEW"],
         ["ESC", "PIT MENU"],
         ["F2", "ENGINEERING PANEL (SOLO ONLY)"],
       ])
@@ -811,16 +909,16 @@ class Race extends Phaser.Scene {
   start() {
     if (this.online) return;
     this.playerId = 0;
-    this.sprites.forEach((s, i) => s.setVisible(i < SOLO_KARTS));
+    this.sprites.forEach((s, i) => s.setVisible(i < this.soloKarts));
     this.sim.destroy();
-    this.sim = new Simulation(SOLO_KARTS, new Set([0]), this.track);
+    this.sim = this.soloSim();
     this.marks.clear();
     this.recordedLaps = 0;
     this.lapNotice = "";
     this.lapNoticeUntil = 0;
     this.closeMenus();
     this.state = "countdown";
-    this.countdown = 3.6;
+    this.countdown = (this.easy ? EASY.countdown : 3) + 0.6;
     const p = this.sim.karts[0].body.position;
     this.cameras.main.centerOn(p.x, p.y);
     this.accumulator = 0;
@@ -1176,8 +1274,8 @@ class Race extends Phaser.Scene {
     this.roomPanel?.destroy();
     this.roomPanel = undefined;
     this.playerId = 0;
-    this.setTrack(this.soloTrack, true);
-    this.sprites.forEach((s, i) => s.setVisible(i < SOLO_KARTS));
+    this.setTrack(this.soloTrack, true, this.options.easy);
+    this.sprites.forEach((s, i) => s.setVisible(i < this.soloKarts));
     this.inputLog = [];
     this.clearSmoothing();
     this.input.keyboard!.enabled = true;
@@ -1458,6 +1556,14 @@ class Race extends Phaser.Scene {
     if (pressed("ENTER") && this.state === "results" && this.online)
       this.podiumNext();
     if (pressed("M") && this.menuScreen === "main") this.openOnline();
+    if (pressed("V")) {
+      this.setKartUp(!this.kartUp);
+      // Keep an open settings screen in step with the key.
+      const box = document.querySelector<HTMLInputElement>(
+        ".room-board .menu-check input[data-view]",
+      );
+      if (box) box.checked = this.kartUp;
+    }
     if (pressed("ESC")) {
       if (this.state === "race" || this.state === "countdown") this.pause();
       else if (this.state === "pause") this.resume();
@@ -1553,7 +1659,7 @@ class Race extends Phaser.Scene {
             this.records.race = improveRecord(this.records.race, kart.finish);
           try {
             localStorage.setItem(
-              recordKey(this.track.id),
+              recordKey(this.recordId),
               JSON.stringify(this.records),
             );
           } catch {
@@ -1710,12 +1816,9 @@ class Race extends Phaser.Scene {
     const vb = view.body;
     const drawnX = vb.position.x + this.smoothing[view.id].x,
       drawnY = vb.position.y + this.smoothing[view.id].y;
-    // Easy mode: the camera turns with the kart, so the kart always points
+    // Kart-up view (a setting, V): the camera turns with the kart, so the kart always points
     // up the screen and left / right always mean what they look like.
-    const turned =
-      this.easy &&
-      !!this.online &&
-      (racingNow || this.state === "countdown");
+    const turned = this.kartUp && (racingNow || this.state === "countdown");
     const heading = vb.angle + this.smoothing[view.id].a;
     const tx = turned
         ? // The kart sits below the middle, with more road in view ahead.

@@ -91,10 +91,17 @@ export class Menu {
     this.board.append(row);
     return this;
   }
-  toggle(label: string, value: boolean, change: (value: boolean) => void) {
+  /** A checkbox; `tag` marks it (data-<tag>) so other code can find it. */
+  toggle(
+    label: string,
+    value: boolean,
+    change: (value: boolean) => void,
+    tag = "",
+  ) {
     const row = element("label", "menu-check"),
       input = element("input");
     input.type = "checkbox";
+    if (tag) input.dataset[tag] = "";
     input.checked = value;
     input.addEventListener("change", () => change(input.checked));
     row.append(input, element("span", "", label));

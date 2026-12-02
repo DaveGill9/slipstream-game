@@ -35,4 +35,4 @@ See [HOSTING.md](HOSTING.md) for hosted deployment updates and running the produ
 
 ## Multiplayer
 
-See [MULTIPLAYER.md](MULTIPLAYER.md) for PC hosting, room invites, ready checks, reconnects and the podium. Run `npm run build` then `npm run multiplayer` to serve the game and multiplayer on port 8080. Online races support 2–8 humans; solo practice retains bots.
+See [MULTIPLAYER.md](MULTIPLAYER.md) for Mac and Windows hosting, room invites, ready checks, reconnects and the podium. On this MacBook, double-click `Start-Multiplayer.command` to host over the internet and open the game. Run `npm run build` then `npm run multiplayer` to serve the game and multiplayer on port 8080. Online races support 2–8 humans; solo practice retains bots.
