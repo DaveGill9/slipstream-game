@@ -17,6 +17,10 @@
 import { angleDiff, type Track } from "./track";
 import {
   tuning,
+  steeringLimit,
+  steeringMomentum,
+  lateralGripLimit,
+  DRIFT_STEERING,
   EASY,
   BOOST,
   driftLevel,
@@ -31,17 +35,37 @@ const SPACING = 10;
 export const AI = {
   /** How close to the road edge the line may run (the kart is 22 x 14). */
   edge: 15,
-  /** Fastest the line's direction can be made to turn, rad per step: just
-   * under full steering lock (tuning.steering) so there is some in hand. */
-  turn: 0.037,
+  /** Share of available turn rate to budget for the racing line. */
+  turn: 0.92,
+  /** Reserve some lateral grip to cope with a changing line and traffic. */
+  gripShare: 0.98,
+  /** Look farther down the racing line as speed increases. */
+  lookBase: 34,
+  lookSpeed: 9,
+  /** Maximum sideways path change per step, in world pixels. */
+  shiftSpeed: 0.95,
+  /** Steps to look ahead for outward motion, and projected extra room
+   * before that motion forces the bot to lift. */
+  edgeLook: 21,
+  edgeBrake: 16,
+  /** Share of the desired change in turn rate to reach on the next step. */
+  turnResponse: 0.55,
   /** Braking the speed plan allows for, px per step per step. */
-  brake: 0.13,
+  brake: 0.1,
   /** Side by side gap to aim for when passing, centre to centre. */
   pass: 30,
   /** Drift only where the bend asks for less than this turn per step:
    * sliding costs grip, so tighter bends lose more than the boost gives. */
   driftBend: 0.024,
 };
+
+interface SpeedPlan {
+  steering: number;
+  fastSteering: number;
+  lateralGrip: number;
+  powerLimit: number;
+  speed: Float64Array;
+}
 
 interface Line {
   count: number;
@@ -55,8 +79,8 @@ interface Line {
   offset: Float64Array;
   /** Signed curvature of the racing line (+ bends right). */
   bend: Float64Array;
-  /** Planned top speed at each sample, px per step. */
-  speed: Float64Array;
+  /** Cached speed plans for standard and easy mode. */
+  speedPlans: Map<boolean, SpeedPlan>;
   /** Distance to the end of the bend each sample is in (0 on straights). */
   bendLeft: Float64Array;
   /** Boost pads: distance along the track and offset across it. */
@@ -207,19 +231,6 @@ export function racingLine(track: Track): Line {
     for (let k = -2; k <= 2; k++) sum += raw[mod(i + k)];
     bend[i] = sum / 5;
   }
-  // Speed: as fast as the kart can turn along the line, then lowered
-  // wherever it could not brake in time for what comes next.
-  const speed = new Float64Array(count);
-  for (let i = 0; i < count; i++)
-    speed[i] = Math.min(30, AI.turn / Math.max(1e-4, Math.abs(bend[i])));
-  for (let pass = 0; pass < 2; pass++)
-    for (let k = count - 1; k >= 0; k--) {
-      const next = speed[mod(k + 1)];
-      speed[k] = Math.min(
-        speed[k],
-        Math.sqrt(next * next + 2 * AI.brake * step),
-      );
-    }
   // How much of each bend is left, for deciding whether a drift will pay.
   const bendLeft = new Float64Array(count),
     side = (i: number) =>
@@ -244,13 +255,52 @@ export function racingLine(track: Track): Line {
     ny,
     offset,
     bend,
-    speed,
+    speedPlans: new Map(),
     bendLeft,
     pads,
     limit,
   };
   lines.set(track, line);
   return line;
+}
+
+/** Plan from the line's curvature and current steering, including braking room. */
+function plannedSpeeds(line: Line, powerLimit: number, easy: boolean) {
+  const { steering, fastSteering, lateralGrip } = tuning;
+  const cached = line.speedPlans.get(easy);
+  if (
+    cached?.steering === steering &&
+    cached.fastSteering === fastSteering &&
+    cached.lateralGrip === lateralGrip &&
+    cached.powerLimit === powerLimit
+  ) return cached.speed;
+
+  const speed = line.bend.map((bend) => {
+    const curvature = Math.abs(bend);
+    // Find where the turn the line demands meets what the steering can supply.
+    let low = 0,
+      high = Math.max(30, powerLimit * BOOST.speedCap);
+    for (let n = 0; n < 12; n++) {
+      const mid = (low + high) / 2;
+      const turning = mid * curvature;
+      if (
+        turning <= AI.turn * steeringLimit(mid, powerLimit) &&
+        (easy || mid * turning <= AI.gripShare * lateralGripLimit(mid))
+      ) low = mid;
+      else high = mid;
+    }
+    return low;
+  });
+  const step = line.length / line.count;
+  for (let pass = 0; pass < 2; pass++)
+    for (let i = line.count - 1; i >= 0; i--)
+      speed[i] = Math.min(
+        speed[i],
+        Math.sqrt(speed[(i + 1) % line.count] ** 2 + 2 * AI.brake * step),
+      );
+
+  line.speedPlans.set(easy, { steering, fastSteering, lateralGrip, powerLimit, speed });
+  return speed;
 }
 
 const index = (line: Line, at: number) =>
@@ -292,7 +342,7 @@ export const LEVELS: Record<
   relaxed: {
     pace: [0.75, 0.85],
     top: 0.86,
-    power: [0.7, 0.8],
+    power: [0.7, 0.81],
     line: [0.5, 0.8],
     brave: 0.2,
     drifts: 0.25,
@@ -308,7 +358,7 @@ export const LEVELS: Record<
     pads: 0.75,
   },
   hard: {
-    pace: [1.02, 1.06],
+    pace: [1.02, 1.04],
     top: 1,
     power: [1, 1],
     line: [0.95, 1],
@@ -385,7 +435,8 @@ export function drive(sim: Simulation, k: Kart): Input {
     speed = Math.hypot(b.velocity.x, b.velocity.y),
     mine = across(line, at, b.position),
     fullTop = tuning.topSpeed * (sim.easy ? EASY.speed : 1),
-    top = fullTop * me.top;
+    top = fullTop * me.top,
+    speeds = plannedSpeeds(line, fullTop, sim.easy);
 
   // Where across the road to be. By default on the racing line.
   let want = 0,
@@ -437,7 +488,15 @@ export function drive(sim: Simulation, k: Kart): Input {
           theirSpeed + Math.max(0, gap - 34) * 0.05,
         );
         want = theirs - lineAt(at + gap);
-      } else want = target - lineAt(at + gap);
+      } else {
+        want = target - lineAt(at + gap);
+        // Leave braking room until the actual kart has moved out alongside.
+        if (Math.abs(theirs - mine) < 22)
+          limitSpeed = Math.min(
+            limitSpeed,
+            theirSpeed + Math.max(0, gap - 26) * 0.065,
+          );
+      }
     } else if (gap > -26) {
       // Alongside: keep the width of a kart between us.
       crowded = true;
@@ -457,13 +516,20 @@ export function drive(sim: Simulation, k: Kart): Input {
       if (Math.abs(pad.offset - mine) < gap * 0.35) want = shift;
       break;
     }
+  // Give up a pass or pad when running wide so the same steering controller
+  // can follow the racing line back in with a clear target.
+  const lateralSpeed = b.velocity.x * line.nx[i] + b.velocity.y * line.ny[i],
+    projected = mine + lateralSpeed * AI.edgeLook,
+    danger = Math.max(0, Math.abs(projected) - (line.limit - 12)),
+    returning = Math.min(1, danger / 20);
+  want = want * (1 - returning) - mine * returning * 0.4;
   // Ease across rather than jinking.
-  ai.shift += Math.max(-1.4, Math.min(1.4, want - ai.shift));
+  ai.shift += Math.max(-AI.shiftSpeed, Math.min(AI.shiftSpeed, want - ai.shift));
 
   // Steering: pure pursuit of a point ahead on the chosen path. It aims
   // the kart's direction of travel (not its nose) at the point, and leads
   // with the nose by as much as the tyres' grip needs.
-  const look = 30 + speed * 8,
+  const look = AI.lookBase + speed * AI.lookSpeed,
     j = index(line, at + look),
     off = Math.max(
       -line.limit,
@@ -480,10 +546,15 @@ export function drive(sim: Simulation, k: Kart): Input {
     lead = Math.max(-reach, Math.min(reach, turnWant / Math.max(k.grip, 0.03))),
     nose = angleDiff(travel + lead, b.angle),
     authority =
-      tuning.steering *
+      steeringLimit(Math.abs(forward), fullTop) *
       Math.max(0.25, Math.min(1, Math.abs(forward) / 2.3)) *
-      (k.input.drift ? 1.2 : 1);
-  let steer = Math.max(-1, Math.min(1, (turnWant + nose * 0.3) / authority));
+      (k.input.drift ? DRIFT_STEERING : 1);
+  // Lead the steering command so a kart already turning can unwind before
+  // its nose passes the target. Full lock still limits how fast it can react.
+  const desiredTurn = turnWant + nose * 0.3,
+    carry = steeringMomentum(b.angularVelocity),
+    steerRate = carry + (desiredTurn - carry) * (AI.turnResponse / tuning.angularDamping);
+  let steer = Math.max(-1, Math.min(1, steerRate / authority));
 
   // Speed: the line's plan for the next few metres, slower when off the
   // line through a bend (the inside is tighter), never into the kart ahead.
@@ -494,8 +565,11 @@ export function drive(sim: Simulation, k: Kart): Input {
         0.6,
         1 - ai.shift * Math.sign(line.bend[n]) * Math.abs(line.bend[n]),
       );
-    plan = Math.min(plan, line.speed[n] * tighter);
+    plan = Math.min(plan, speeds[n] * tighter);
   }
+  // In traffic we may be pushed across the track or leave the planned line.
+  // Read the available room in the direction we are actually travelling.
+  const edgeSpeed = Math.max(1.5, speed + (AI.edgeBrake - danger) * 0.17);
   let target = Math.min(
     plan * me.pace,
     limitSpeed,
@@ -504,7 +578,7 @@ export function drive(sim: Simulation, k: Kart): Input {
   // A boost is no use if it is braked away: ride it out unless a bend
   // really needs the speed off.
   if (k.boost > 0 && plan > forward * 0.9) target = Math.max(target, fullTop);
-  const error = target - forward;
+  const error = Math.min(target, edgeSpeed) - forward;
   // Full power, a little to hold speed, a lift, or the brakes.
   const throttle =
     error > 0.15

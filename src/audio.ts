@@ -15,7 +15,8 @@ export interface DriveState {
   /** Speed as a fraction of top speed. */
   speed: number;
   throttle: number;
-  skid: boolean;
+  /** Tyre slip intensity, 0 to 1. */
+  skid: number;
   draft: number;
 }
 /** Another kart heard from where the camera is (see GameAudio.traffic). */
@@ -63,6 +64,7 @@ export class GameAudio {
   private engineFilter!: BiquadFilterNode;
   private engineGain!: GainNode;
   private skidGain!: GainNode;
+  private skidFilter!: BiquadFilterNode;
   private windGain!: GainNode;
   private noise!: AudioBuffer;
   private lastBump = 0;
@@ -167,10 +169,11 @@ export class GameAudio {
       filter.Q.value = q;
       filter.connect(to);
       hiss.connect(filter);
+      return filter;
     };
     this.skidGain = gain(0, this.sfxGain);
     this.windGain = gain(0, this.sfxGain);
-    band(2400, 4, this.skidGain);
+    this.skidFilter = band(2400, 5, this.skidGain);
     band(700, 0.6, this.windGain);
     hiss.start();
     fetch(musicUrl)
@@ -306,8 +309,10 @@ export class GameAudio {
       t,
       0.06,
     );
+    const skid = state?.skid ?? 0;
+    this.skidFilter.frequency.setTargetAtTime(1700 + 1400 * skid, t, 0.04);
     this.skidGain.gain.setTargetAtTime(
-      state?.skid ? 0.1 + 0.12 * ratio : 0,
+      skid * (0.18 + 0.1 * ratio),
       t,
       0.04,
     );

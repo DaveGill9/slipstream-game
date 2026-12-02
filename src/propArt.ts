@@ -1,6 +1,6 @@
 // Track furniture is drawn at kart texture resolution: one cell is one world
 // pixel. The same enamel, metalwork and double-stripe mark recur in each venue.
-import { rect, SHADOW, type Ctx, type Point } from "./pixels";
+import { pixelPolygon, rect, SHADOW, type Ctx, type Point } from "./pixels";
 
 export const METAL = {
   ink: "#25383a",
@@ -19,32 +19,6 @@ export function stripes(c: Ctx, x: number, y: number, colour: string) {
   for (let row = 0; row < 5; row++) {
     rect(c, colour, x + 4 - row, y + row, 3, 1);
     rect(c, colour, x + 10 - row, y + row, 3, 1);
-  }
-}
-
-// Sample a convex silhouette at world-pixel centres. A rotated Canvas path
-// otherwise introduces partially covered texels before the camera even moves.
-export function pixelPolygon(c: Ctx, colour: string, points: Point[]) {
-  const ys = points.map((p) => p.y);
-  const top = Math.ceil(Math.min(...ys) - 0.5);
-  const bottom = Math.ceil(Math.max(...ys) - 0.5);
-  c.fillStyle = colour;
-  for (let y = top; y < bottom; y++) {
-    const scan = y + 0.5;
-    let left = Infinity,
-      right = -Infinity;
-    for (let i = 0; i < points.length; i++) {
-      const a = points[i],
-        b = points[(i + 1) % points.length];
-      const crosses = a.y <= scan ? b.y > scan : b.y <= scan;
-      if (!crosses) continue;
-      const x = a.x + ((scan - a.y) * (b.x - a.x)) / (b.y - a.y);
-      left = Math.min(left, x);
-      right = Math.max(right, x);
-    }
-    const start = Math.ceil(left - 0.5),
-      end = Math.ceil(right - 0.5);
-    if (end > start) c.fillRect(start, y, end - start, 1);
   }
 }
 
@@ -79,24 +53,40 @@ export function spectator(
   shirt: string,
   head: string,
 ) {
-  rect(c, SHADOW, x + 1, y + 2, 4, 3);
-  rect(c, METAL.ink, x + 1, y + 3, 2, 2);
-  rect(c, shirt, x, y + 1, 4, 2);
-  rect(c, head, x + 1, y, 2, 2);
+  rect(c, SHADOW, x + 2, y + 4, 6, 4);
+  rect(c, "#5b6463", x + 1, y + 5, 2, 3);
+  rect(c, "#5b6463", x + 4, y + 5, 2, 3);
+  rect(c, shirt, x, y + 3, 7, 2);
+  rect(c, shirt, x + 1, y + 2, 5, 4);
+  rect(c, "rgba(255,244,213,0.35)", x + 1, y + 2, 2, 1);
+  rect(c, head, x + 2, y, 3, 3);
+  rect(c, "rgba(106,78,63,0.3)", x + 2, y, 3, 1);
 }
 export const HEADS = ["#d29873", "#99664e", "#edc49a", "#805942", METAL.cream];
 
 export function parasol(c: Ctx, x: number, y: number, colour: string) {
   // Alternating fabric panels meet at the cap; the lower hem turns under.
-  const rows = [3, 4, 5, 6, 6, 6, 6, 6, 6, 5, 4, 3];
-  for (let i = 0; i < rows.length; i++)
-    rect(c, SHADOW, x + 2 - rows[i], y + i - 3, rows[i] * 2, 1);
-  for (let i = 0; i < rows.length; i++) {
-    const half = rows[i],
-      dy = i - 6;
-    rect(c, i === 11 ? METAL.steel : colour, x - half, y + dy, half * 2, 1);
-    const panel = Math.min(half, Math.abs(dy));
-    rect(c, METAL.cream, dy < 0 ? x - panel : x, y + dy, panel, 1);
+  const r = 10;
+  const panel = (t: number) => ({
+    x: x + r * Math.cos(t),
+    y: y + r * Math.sin(t),
+  });
+  const tips = Array.from({ length: 8 }, (_, i) =>
+    panel(((i + 0.5) * Math.PI) / 4),
+  );
+  pixelPolygon(
+    c,
+    SHADOW,
+    tips.map((p) => ({ x: p.x + 3, y: p.y + 4 })),
+  );
+  for (let i = 0; i < tips.length; i++) {
+    const wedge = [
+      { x: x - 1, y: y - 1 },
+      tips[i],
+      tips[(i + 1) % tips.length],
+    ];
+    pixelPolygon(c, i % 2 ? colour : METAL.cream, wedge);
+    if (i < 3) pixelPolygon(c, "rgba(84,75,66,0.16)", wedge);
   }
-  rect(c, METAL.ink, x - 1, y - 1, 2, 2);
+  rect(c, "#ded9b8", x - 2, y - 2, 2, 2);
 }

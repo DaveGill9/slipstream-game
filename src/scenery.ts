@@ -11,6 +11,7 @@ import {
   parasol,
   spectator,
   stripes,
+  turnedPanel,
   type Livery,
 } from "./propArt";
 import {
@@ -25,6 +26,7 @@ import {
   drawTree,
   pick,
   pixelLine,
+  pixelPolygon,
   rect,
   rng,
   AUTUMN,
@@ -58,9 +60,34 @@ const CONTAINERS = [
 ];
 
 const rock = (c: Ctx, x: number, y: number) => {
-  rect(c, SHADOW, x - 2, y, 8, 5);
-  rect(c, "#8f958c", x - 3, y - 2, 7, 5);
-  rect(c, "#b4b9ae", x - 2, y - 2, 3, 2);
+  const silhouette = [
+    { x: x - 9, y: y - 1 },
+    { x: x - 4, y: y - 6 },
+    { x: x + 3, y: y - 6 },
+    { x: x + 8, y: y - 2 },
+    { x: x + 7, y: y + 4 },
+    { x: x + 1, y: y + 6 },
+    { x: x - 7, y: y + 4 },
+  ];
+  pixelPolygon(
+    c,
+    SHADOW,
+    silhouette.map((p) => ({ x: p.x + 2, y: p.y + 3 })),
+  );
+  pixelPolygon(c, "#92968a", silhouette);
+  pixelPolygon(c, "#b3b5a4", [
+    silhouette[0],
+    silhouette[1],
+    silhouette[2],
+    { x: x + 1, y: y + 1 },
+  ]);
+  pixelPolygon(c, "#838b80", [
+    silhouette[3],
+    silhouette[4],
+    silhouette[5],
+    { x: x + 1, y: y + 1 },
+  ]);
+  rect(c, "#c8c7b2", x - 3, y - 4, 3, 1);
 };
 /** A striped marquee seen from above. */
 const marquee = (
@@ -71,30 +98,63 @@ const marquee = (
   h: number,
   colour: string,
 ) => {
-  rect(c, SHADOW, x + 4, y + 5, w, h);
-  rect(c, METAL.ink, x, y, w, h);
-  rect(c, METAL.cream, x + 1, y + 1, w - 2, h - 3);
-  for (let sx = 1; sx < w - 1; sx += 12)
-    rect(c, colour, x + sx, y + 1, Math.min(6, w - 1 - sx), h - 3);
-  const mid = Math.floor(h / 2);
-  rect(c, "rgba(39,45,48,0.22)", x + 1, y + mid, w - 2, h - mid - 2);
-  // Hip seams converge at a short ridge between the two king poles.
-  for (const side of [-1, 1]) {
-    const edge = side < 0 ? x + 1 : x + w - 2;
-    const ridge = edge - side * Math.floor(h / 3);
-    pixelLine(c, "#c4bca4", edge, y + 1, ridge, y + mid);
-    pixelLine(c, "#8e8879", edge, y + h - 3, ridge, y + mid);
+  const mid = Math.round(y + h * 0.45);
+  const ridge = Math.round(h * 0.28);
+  const left = x + ridge,
+    right = x + w - ridge;
+  const near = y + h - 5;
+  // The pitched roof narrows at its ridge. Canvas stripes follow each
+  // slope, then hang in a shallow scallop along the near valance.
+  pixelPolygon(c, "rgba(55,66,44,0.25)", [
+    { x: x + 7, y: y + 6 },
+    { x: x + w + 4, y: y + 6 },
+    { x: x + w + 5, y: y + h + 4 },
+    { x: x + 4, y: y + h + 4 },
+  ]);
+  for (let i = 0, n = Math.max(4, Math.round(w / 9)); i < n; i++) {
+    const t = i / n,
+      u = (i + 1) / n;
+    const a = x + w * t,
+      b = x + w * u;
+    const ra = left + (right - left) * t,
+      rb = left + (right - left) * u;
+    const paint = i % 2 ? colour : METAL.cream;
+    pixelPolygon(c, paint, [
+      { x: a + 2, y: y + 1 },
+      { x: b + 2, y: y + 1 },
+      { x: rb, y: mid },
+      { x: ra, y: mid },
+    ]);
+    const slope = [
+      { x: ra, y: mid },
+      { x: rb, y: mid },
+      { x: b, y: near },
+      { x: a, y: near },
+    ];
+    pixelPolygon(c, paint, slope);
+    pixelPolygon(c, "rgba(76,78,59,0.18)", slope);
+    rect(c, paint, a, near, b - a, 3);
+    rect(c, paint, a + 2, near + 3, Math.max(1, b - a - 4), 2);
   }
-  rect(
-    c,
-    METAL.cream,
-    x + Math.floor(h / 3),
-    y + mid - 1,
-    w - 2 * Math.floor(h / 3),
-    1,
-  );
-  for (let sx = 1; sx < w - 1; sx += 6)
-    rect(c, colour, x + sx, y + h - 2, 3, 2);
+  for (const [edge, peak] of [
+    [x, left],
+    [x + w, right],
+  ]) {
+    const gable = [
+      { x: edge + 2, y: y + 1 },
+      { x: peak, y: mid },
+      { x: edge, y: near },
+    ];
+    pixelPolygon(c, colour, gable);
+    pixelPolygon(
+      c,
+      edge === x ? "rgba(245,235,207,0.26)" : "rgba(70,73,60,0.22)",
+      gable,
+    );
+    pixelLine(c, "#d6d0ae", peak, mid, edge, near - 1);
+    rect(c, "#a69a78", edge + (edge === x ? 0 : -2), near + 3, 2, 3);
+  }
+  rect(c, "#e7e0c6", left, mid - 1, right - left, 1);
 };
 /** Concrete hard standing with faint stains. */
 const yard = (
@@ -316,7 +376,7 @@ const painters: Record<
             : along < 2 * w + h
               ? [x + along - w - h, y + h]
               : [x, y + along - 2 * w - h];
-      drawTree(c, tx, ty, 4 + random() * 3, random);
+      drawTree(c, tx, ty, 9 + random() * 4, random);
     }
     const gate = x + Math.round(w / 2) - 8;
     rect(c, "#a89b75", gate, y + h - 8, 16, 8);
@@ -372,27 +432,33 @@ const painters: Record<
         1,
       );
     // Pit garages along the top, each with a painted box in front of it.
-    const bay = 46;
+    const bay = 66;
     const bays = Math.floor((w - 16) / bay);
     for (let i = 0; i < bays; i++) {
       const gx = x + 8 + i * bay,
         colour = PAINTS[i % PAINTS.length];
-      rect(c, SHADOW, gx + 5, y + 12, bay - 4, 34);
-      rect(c, "#d9dad2", gx, y + 6, bay - 4, 34);
+      rect(c, SHADOW, gx + 5, y + 12, bay - 4, 40);
+      rect(c, "#d9dad2", gx, y + 6, bay - 4, 40);
       rect(c, colour, gx, y + 6, bay - 4, 8);
-      rect(c, "rgba(0, 0, 0, 0.12)", gx, y + 24, bay - 4, 16);
+      rect(c, "rgba(0, 0, 0, 0.12)", gx, y + 24, bay - 4, 22);
       for (let sx = 4; sx < bay - 6; sx += 9)
         rect(c, "#b5bcb3", gx + sx, y + 15, 1, 19);
       rect(c, METAL.steel, gx + 6, y + 18, 10, 7);
       rect(c, METAL.rim, gx + 7, y + 19, 8, 1);
       rect(c, METAL.rim, gx + 7, y + 21, 8, 1);
-      rect(c, colour, gx, y + 35, bay - 4, 3);
-      rect(c, "#2e3436", gx + 4, y + 40, bay - 12, 3);
-      stripes(c, gx + 24, y + 7, METAL.cream);
+      rect(c, colour, gx, y + 40, bay - 4, 4);
+      rect(c, "#2e3436", gx + 4, y + 45, bay - 12, 3);
+      stripes(c, gx + bay - 21, y + 7, METAL.cream);
       rect(c, METAL.cream, gx + 8, y + 50, 25, 1);
       rect(c, METAL.cream, gx + 8, y + 50, 1, 30);
       rect(c, METAL.cream, gx + 32, y + 50, 1, 30);
       rect(c, colour, gx + 8, y + 80, 25, 2);
+      // Pit trolley, open tool drawer and coiled air hose beside the bay.
+      rect(c, "#afb5a5", gx + 42, y + 56, 11, 7);
+      rect(c, colour, gx + 42, y + 59, 11, 4);
+      rect(c, "#ced1bc", gx + 43, y + 60, 6, 1);
+      disc(c, "#798680", gx + 47, y + 70, 4);
+      disc(c, "#606665", gx + 47, y + 70, 2);
       if (random() < 0.6) {
         // A kart on its box.
         rect(c, "#1f2626", gx + 13, y + 56, 15, 4);
@@ -433,8 +499,8 @@ const painters: Record<
   },
   marquees(c, { x, y, w, h }, random, livery) {
     rect(c, "#7a8a52", x, y, w, h);
-    const tw = 50,
-      th = 36;
+    const tw = Math.min(77, w - 4),
+      th = Math.min(50, h - 4);
     const across = Math.max(1, Math.floor((w + 14) / (tw + 14))),
       down = Math.max(1, Math.floor((h + 14) / (th + 14)));
     const gx = (w - across * tw) / (across + 1),
@@ -443,32 +509,50 @@ const painters: Record<
     rect(c, "#a7a083", x + 1, y + 2, 4, h - 4);
     for (let j = 1; j < down; j++)
       rect(c, "#b3ae96", x + 1, y + j * (th + gy) + gy / 2 - 2, w - 2, 4);
-    for (let i = 0; i < across; i++)
-      for (let j = 0; j < down; j++)
+    const tents: Box[] = [];
+    for (let j = 0; j < down; j++)
+      for (let i = 0; i < across; i++) {
+        const inset = (i + 2 * j) % 3 === 1 ? 6 : 0;
+        const tx = x + gx + i * (tw + gx) + inset;
+        const ty = y + gy + j * (th + gy) + (i % 2) * 2;
+        const width = tw - 2 * inset;
         marquee(
           c,
-          x + gx + i * (tw + gx),
-          y + gy + j * (th + gy),
-          tw,
+          tx,
+          ty,
+          width,
           th,
           (i + j) % 3 === 0 ? livery.trim : livery.paint,
         );
-    for (let i = 0; i < (w * h) / 700; i++) {
-      const px = x + random() * w,
-        py = y + random() * h;
-      const lx = (px - x - gx) % (tw + gx),
-        ly = (py - y - gy) % (th + gy);
-      if (lx > -3 && lx < tw + 6 && ly > -3 && ly < th + 8) continue;
+        tents.push({ x: tx, y: ty, w: width + 3, h: th + 2 });
+      }
+    for (let i = 0; i < (w * h) / 600; i++) {
+      const px = x + random() * (w - 8),
+        py = y + random() * (h - 9);
+      if (
+        tents.some(
+          (t) =>
+            px + 7 > t.x && px < t.x + t.w && py + 8 > t.y && py < t.y + t.h,
+        )
+      )
+        continue;
       spectator(c, px, py, pick(random, CROWD), pick(random, HEADS));
     }
   },
   carpark(c, { x, y, w, h }, random) {
     rect(c, "#7a8a52", x, y, w, h);
-    for (let py = y + 4; py + 18 <= y + h; py += 44) {
-      rect(c, "#9c9070", x, py + 18, w, 8);
-      for (const row of [0, 26])
-        for (let px = x + 4; px + 9 <= x + w; px += 13) {
-          if (py + row + 16 > y + h) continue;
+    for (let py = y + 4; py + 32 <= y + h; py += 84) {
+      rect(
+        c,
+        "#9c9070",
+        x,
+        py + 33,
+        w,
+        Math.max(0, Math.min(14, y + h - py - 33)),
+      );
+      for (const row of [0, 48])
+        for (let px = x + 4; px + 18 <= x + w; px += 23) {
+          if (py + row + 34 > y + h) continue;
           if (random() < 0.62)
             drawCar(c, pick(random, CAR_COLOURS), px, py + row);
         }
@@ -500,20 +584,42 @@ const painters: Record<
     rect(c, "#f0d278", cx - 1, cy - 1, 3, 3);
     rect(c, "#7a5a3c", cx - 9, cy + 15, 18, 4);
     rect(c, "#7a5a3c", cx - 22, cy - 8, 4, 16);
-    const count = Math.max(4, Math.round((w + h) / 46));
+    const count = Math.max(4, Math.round((w + h) / 62));
     for (let i = 0; i < count; i++) {
-      const a = (i / count) * Math.PI * 2 + 0.4,
-        tx = Math.round(cx + Math.cos(a) * (w / 2 - 26) - 9),
-        ty = Math.round(cy + Math.sin(a) * (h / 2 - 22) - 7),
-        colour = PAINTS[i % PAINTS.length];
-      rect(c, SHADOW, tx + 3, ty + 4, 18, 14);
-      rect(c, colour, tx, ty, 18, 14);
-      rect(c, "rgba(0, 0, 0, 0.2)", tx, ty + 7, 18, 7);
-      rect(c, "#edf0da", tx, ty + 6, 18, 1);
-      rect(c, "#1f2a2a", tx + 15, ty + 5, 3, 4);
-      if (random() < 0.5)
-        drawCar(c, CAR_COLOURS[i % CAR_COLOURS.length], tx + 22, ty - 2, false);
+      const a = (i / count) * Math.PI * 2 + 0.4;
+      const tx = Math.round(cx + Math.cos(a) * (w / 2 - 25));
+      const ty = Math.round(cy + Math.sin(a) * (h / 2 - 18));
+      const turn = a + Math.PI,
+        co = Math.cos(turn),
+        si = Math.sin(turn);
+      const point = (u: number, v: number) => ({
+        x: tx + u * co - v * si,
+        y: ty + u * si + v * co,
+      });
+      const top = point(-13, -10),
+        bottom = point(-13, 10);
+      const front = point(8, -10),
+        foot = point(8, 10),
+        peak = point(15, 0),
+        spine = point(-15, 0);
+      const colour = PAINTS[i % PAINTS.length];
+      pixelPolygon(
+        c,
+        SHADOW,
+        [spine, top, front, peak, foot, bottom].map((p) => ({
+          x: p.x + 3,
+          y: p.y + 4,
+        })),
+      );
+      pixelPolygon(c, colour, [spine, top, front, peak, foot, bottom]);
+      pixelPolygon(c, "rgba(245,232,202,0.28)", [spine, top, front, peak]);
+      pixelPolygon(c, "rgba(65,72,62,0.28)", [peak, front, foot]);
+      pixelPolygon(c, "#57665c", [point(12, 0), point(8, -5), point(8, 5)]);
+      pixelLine(c, METAL.cream, spine.x, spine.y, peak.x, peak.y);
     }
+    // Camper cars gather at the entrance to the clearing.
+    for (let i = 0; i < 2; i++)
+      drawCar(c, pick(random, CAR_COLOURS), cx - 25 + i * 23, cy + 22);
   },
   helipad(c, { x, y }) {
     disc(c, "#9a9c96", x, y, 34);
@@ -566,8 +672,8 @@ const painters: Record<
       for (let k = 0; k < 14; k += 4)
         rect(c, "rgba(255, 255, 255, 0.35)", bx + k, by, 2, 9);
     }
-    for (let py = y + 3; py < y + h - 5; py += 7)
-      for (let px = x + 2; px < x + w - 5; px += 6)
+    for (let py = y + 3; py < y + h - 8; py += 11)
+      for (let px = x + 2; px < x + w - 8; px += 10)
         if (random() < 0.42) {
           spectator(c, px, py, pick(random, CROWD), pick(random, HEADS));
         }
@@ -599,12 +705,12 @@ const painters: Record<
   },
   wood(c, { x, y, w, h }, random) {
     const trees: { x: number; y: number; pine: boolean; r: number }[] = [];
-    for (let i = 0; i < (w * h) / 330; i++)
+    for (let i = 0; i < (w * h) / 760; i++)
       trees.push({
-        x: x + 8 + random() * (w - 16),
-        y: y + 8 + random() * (h - 16),
+        x: x + 17 + random() * (w - 34),
+        y: y + 17 + random() * (h - 34),
         pine: random() < 0.55,
-        r: 5 + random() * 3,
+        r: 13 + random() * 6,
       });
     // Back to front, so nearer trees overlap the ones behind them.
     trees.sort((a, b) => a.y - b.y);
@@ -713,32 +819,46 @@ const painters: Record<
   /** A container yard: stacked boxes in rows under a gantry crane. */
   containers(c, { x, y, w, h }, random) {
     yard(c, x, y, w, h, random, "#9a9c95");
-    const vertical = h > w * 1.3,
-      [cw, ch] = vertical ? [11, 30] : [30, 11];
-    const stepX = vertical ? 15 : 33,
-      stepY = vertical ? 33 : 15;
-    for (let ry = y + 7; ry + ch < y + h - 18; ry += stepY)
-      for (let rx = x + 8; rx + cw < x + w - 6; rx += stepX) {
-        if (random() < 0.12) continue;
-        const colour = pick(random, CONTAINERS),
-          high = random() < 0.4;
-        rect(c, SHADOW, rx + (high ? 5 : 3), ry + (high ? 6 : 3), cw, ch);
-        rect(c, METAL.ink, rx, ry, cw, ch);
-        rect(c, colour, rx + 1, ry + 1, cw - 2, ch - 2);
-        const length = vertical ? ch : cw;
-        for (let k = 4; k < length - 3; k += 4)
-          rect(
-            c,
-            "rgba(32,43,43,0.22)",
-            rx + (vertical ? 2 : k),
-            ry + (vertical ? k : 2),
-            vertical ? cw - 4 : 1,
-            vertical ? 1 : ch - 4,
-          );
-        rect(c, "rgba(248,232,197,0.50)", rx + 1, ry + 1, cw - 2, 1);
-        rect(c, METAL.cream, rx + 2, ry + 3, vertical ? 3 : 4, 2);
-        rect(c, METAL.steel, rx + cw - 3, ry + ch - 4, 2, 2);
+    const vertical = h > w * 1.3;
+    const pitchX = vertical ? 29 : 65,
+      pitchY = vertical ? 64 : 29;
+    for (let ry = y + 5; ry + pitchY <= y + h - 18; ry += pitchY) {
+      const stagger = Math.floor(random() * 6);
+      for (let rx = x + 4 + stagger; rx + pitchX <= x + w - 2; rx += pitchX) {
+        if (random() < 0.09) continue;
+        const colour = pick(random, CONTAINERS);
+        const length = random() < 0.32 ? 44 : 57,
+          depth = 19;
+        const turn = vertical ? Math.PI / 2 : 0;
+        const angle = turn + (random() < 0.35 ? (random() - 0.5) * 0.14 : 0);
+        const centre = { x: rx + pitchX / 2, y: ry + pitchY / 2 };
+        const panel = turnedPanel(c, centre, angle);
+        const left = -Math.floor(length / 2),
+          top = -Math.floor(depth / 2);
+        const end = left + length;
+        panel("rgba(67,65,53,0.25)", left + 3, top + 4, length, depth + 1);
+        panel(colour, left, top, length, depth);
+        // Folded sheet metal catches light on one side of each rib.
+        for (let k = left + 4; k < end - 5; k += 5) {
+          panel("rgba(245,229,197,0.27)", k, top + 2, 1, depth - 5);
+          panel("rgba(69,64,53,0.18)", k + 1, top + 3, 2, depth - 6);
+        }
+        panel("rgba(87,72,56,0.23)", left, top + depth - 3, length, 3);
+        panel("rgba(251,235,203,0.42)", left + 1, top, length - 2, 1);
+        // Paired door bars, end castings, and a faded owner stencil.
+        for (const k of [4, 12]) {
+          panel("#abae9b", end - 4, top + k, 4, 2);
+          panel("#d4cfb4", end - 5, top + k, 2, 1);
+        }
+        panel("#e3d7b9", left + 4, top + 3, 7, 2);
+        panel("#d4c4a6", left + 4, top + 6, 4, 1);
+        if (random() < 0.55) {
+          const chip = left + 10 + Math.floor(random() * (length - 23));
+          panel("#a78366", chip, top + 3, 5, 2);
+          panel("#bc9675", chip + 3, top + 5, 4, 1);
+        }
       }
+    }
     // A clear service aisle along the lower edge of the stacks.
     rect(c, "#777e78", x + 1, y + h - 18, w - 2, 15);
     for (let t = 5; t < w - 9; t += 20)
@@ -776,7 +896,7 @@ const painters: Record<
     rect(c, "#7f837d", x, y, 3, h);
     rect(c, "#7f837d", x + w - 3, y, 3, h);
     const wide = w >= h,
-      r = Math.min(26, (wide ? h : w) / 2 - 12),
+      r = Math.min(39, (wide ? h : w) / 2 - 12),
       n = Math.max(1, Math.floor(((wide ? w : h) - 16) / (r * 2 + 14)));
     const centres = Array.from({ length: n }, (_, i) => {
       const t = (i + 0.5) / n;

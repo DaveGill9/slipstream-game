@@ -91,134 +91,175 @@ export function pixelLine(
 /** Shadows all fall the same way: down and to the right. */
 export const SHADOW = "rgba(22, 34, 30, 0.32)";
 
-/** A broad-leaved tree seen from above, `r` px across the crown. */
+// Sample a convex silhouette at world-pixel centres. A rotated Canvas path
+// otherwise introduces partially covered texels before the camera even moves.
+export function pixelPolygon(c: Ctx, colour: string, points: Point[]) {
+  const ys = points.map((p) => p.y);
+  const top = Math.ceil(Math.min(...ys) - 0.5);
+  const bottom = Math.ceil(Math.max(...ys) - 0.5);
+  c.fillStyle = colour;
+  for (let y = top; y < bottom; y++) {
+    const scan = y + 0.5;
+    let left = Infinity,
+      right = -Infinity;
+    for (let i = 0; i < points.length; i++) {
+      const a = points[i],
+        b = points[(i + 1) % points.length];
+      const crosses = a.y <= scan ? b.y > scan : b.y <= scan;
+      if (!crosses) continue;
+      const x = a.x + ((scan - a.y) * (b.x - a.x)) / (b.y - a.y);
+      left = Math.min(left, x);
+      right = Math.max(right, x);
+    }
+    const start = Math.ceil(left - 0.5),
+      end = Math.ceil(right - 0.5);
+    if (end > start) c.fillRect(start, y, end - start, 1);
+  }
+}
+
+/** Overlapping boughs, with small leaf groups on the sunlit northwest face. */
 export function drawTree(
   c: Ctx,
   x: number,
   y: number,
-  r = 7,
+  r = 15,
   random: Random = Math.random,
   palette: readonly string[] = LEAVES,
 ) {
-  disc(c, SHADOW, x + r * 0.45, y + r * 0.6, r);
-  // Overlapping boughs leave a scalloped outline and bands of leaf clusters.
-  const lean = (random() - 0.5) * r * 0.32;
-  disc(c, palette[0], x, y + 1, r * 0.88);
-  for (const [dx, dy, size] of [
-    [0.34, 0.12, 0.61],
-    [-0.38, 0.1, 0.56],
-    [0.05, -0.4, 0.59],
-  ]) {
-    const bx = x + dx * r + lean,
-      by = y + dy * r;
-    disc(c, palette[0], bx, by, size * r);
-    disc(c, palette[1], bx - 1, by - 1, size * r - 0.7);
-    disc(c, palette[2], bx - 1.5, by - 2, size * r * 0.62);
-    rect(c, palette[3], bx - 2, by - 3, 2, 1);
+  const turn = random() * Math.PI * 2;
+  const boughs = Array.from({ length: 7 }, (_, i) => {
+    const a = turn + (i * Math.PI * 2) / 7;
+    const reach = r * (0.45 + random() * 0.13);
+    return {
+      x: x + Math.cos(a) * reach,
+      y: y + Math.sin(a) * reach,
+      size: r * (0.39 + random() * 0.13),
+    };
+  });
+  disc(c, SHADOW, x + r * 0.3, y + r * 0.45, r * 0.95);
+  rect(c, "#826950", x - 2, y + r * 0.65, 5, r * 0.6);
+  disc(c, palette[1], x, y, r * 0.78);
+  // Lay the shaded side down first so the lit clusters overlap it.
+  boughs.sort((a, b) => b.x + b.y - a.x - a.y);
+  boughs.push({ x: x - r * 0.12, y: y - r * 0.15, size: r * 0.51 });
+  for (const b of boughs) {
+    const lit = b.x + b.y <= x + y + r * 0.15;
+    disc(c, lit ? palette[1] : palette[0], b.x, b.y, b.size);
+    disc(
+      c,
+      lit ? palette[2] : palette[1],
+      b.x - b.size * 0.2,
+      b.y - b.size * 0.24,
+      b.size * 0.76,
+    );
+    for (let i = 0; i < 3; i++) {
+      const lx = b.x + (random() - 0.74) * b.size;
+      const ly = b.y + (random() - 0.74) * b.size;
+      rect(
+        c,
+        lit ? palette[3] : palette[2],
+        lx,
+        ly,
+        2 + Math.floor(random() * 2),
+        1,
+      );
+      rect(c, lit ? palette[3] : palette[2], lx - 1, ly + 1, 2, 1);
+    }
   }
 }
 export const LEAVES = ["#304b40", "#486849", "#718952", "#a2ae66"] as const;
 export const AUTUMN = ["#664735", "#9b6439", "#c8914e", "#ebc878"] as const;
 export const BLOSSOM = ["#504f47", "#967175", "#d79598", "#f1c7b0"] as const;
 
-/** Three overlapping whorls, with a broken, stepped lower silhouette. */
+/** An overhead spruce. The lower branches extend past the younger whorls. */
 export function drawPine(
   c: Ctx,
   x: number,
   y: number,
-  r = 6,
+  r = 13,
   random: Random = Math.random,
 ) {
-  const lean = random() < 0.5 ? 0 : 1;
-  disc(c, SHADOW, x + 3, y + 4, r * 0.85);
-  rect(c, "#594e3d", x - 1, y + r - 2, 3, 4);
+  disc(c, SHADOW, x + r * 0.27, y + r * 0.42, r * 0.84);
+  const turn = random() * Math.PI * 2;
   for (let tier = 0; tier < 3; tier++) {
-    const half = Math.round(r * (1 - tier * 0.23));
-    const top = Math.round(y - tier * 2 - half * 0.55);
-    for (let row = 0; row <= half; row++) {
-      rect(c, "#2b4a40", x + lean - row, top + row, row * 2 + 1, 1);
-      if (row > 0)
-        rect(
-          c,
-          tier === 2 ? "#78955f" : "#54795a",
-          x + lean - row,
-          top + row,
-          row,
-          1,
-        );
+    const cy = y - tier * r * 0.14;
+    for (let k = 0; k < 8; k++) {
+      const a = turn + (k * Math.PI) / 4 + tier * 0.45;
+      const length = r * (1.1 - tier * 0.27) * (0.84 + random() * 0.22);
+      const dx = Math.cos(a) * length,
+        dy = Math.sin(a) * length;
+      const tip = { x: x + dx, y: cy + dy };
+      const root = { x, y: cy };
+      const lit = dx + dy < 0;
+      const shoulder = {
+        x: x + dx * 0.5 - dy * 0.27,
+        y: cy + dy * 0.5 + dx * 0.27,
+      };
+      pixelPolygon(c, lit ? "#527459" : "#375947", [
+        root,
+        shoulder,
+        tip,
+        { x: x + dx * 0.46 + dy * 0.28, y: cy + dy * 0.46 - dx * 0.28 },
+      ]);
+      pixelPolygon(c, lit ? "#799169" : "#527459", [root, shoulder, tip]);
+      pixelLine(
+        c,
+        lit ? "#9aa779" : "#72906b",
+        x + dx * 0.54,
+        cy + dy * 0.54,
+        x + dx * 0.81,
+        cy + dy * 0.81,
+      );
     }
   }
 }
 
-/** A palm tree from above: feathery fronds fanning out from the crown,
- * with one soft shadow on the ground. */
+/** Swept palm fronds with individual leaflets either side of the curved rib. */
 export function drawPalm(
   c: Ctx,
   x: number,
   y: number,
   random: Random = Math.random,
 ) {
-  x = Math.round(x);
-  y = Math.round(y);
-  const count = 6 + Math.floor(random() * 2),
-    turn = random() * Math.PI * 2;
-  const fronds = Array.from({ length: count }, (_, i) => ({
-    a: turn + (i / count) * Math.PI * 2 + (random() - 0.5) * 0.35,
-    length: 9 + random() * 3,
-  }));
-  // Every shadow pixel is drawn once, so overlapping fronds do not darken it.
-  const shade = new Set<string>();
-  for (const { a, length } of fronds)
-    for (let t = 2; t <= length; t++)
-      for (const w of [-1, 0, 1])
-        shade.add(
-          `${Math.round(x + 4 + Math.cos(a) * t - Math.sin(a) * w)},${Math.round(y + 5 + Math.sin(a) * t + Math.cos(a) * w)}`,
-        );
-  c.fillStyle = "rgba(22, 34, 30, 0.28)";
-  for (const key of shade) {
-    const [px, py] = key.split(",").map(Number);
-    c.fillRect(px, py, 1, 1);
-  }
-  for (const { a, length } of fronds) {
-    const cos = Math.cos(a),
-      sin = Math.sin(a);
-    for (let t = 1; t <= length; t++) {
-      const px = x + cos * t,
-        py = y + sin * t,
-        tip = t > length - 2;
-      // Leaflets either side of the rib, shorter towards the tip.
-      if (t >= 3 && !tip) {
-        const reach = t < length * 0.7 ? 2 : 1;
-        for (let w = 1; w <= reach; w++)
-          for (const side of [-1, 1])
-            rect(
-              c,
-              w === reach ? "#4a7130" : "#5f8a3c",
-              px - sin * w * side,
-              py + cos * w * side,
-              1,
-              1,
-            );
+  const turn = random() * Math.PI * 2;
+  disc(c, "rgba(49,65,43,0.18)", x + 5, y + 6, 9);
+  rect(c, "#9c8059", x + 1, y + 1, 4, 6);
+  for (let k = 0; k < 8; k++) {
+    const a = turn + (k * Math.PI) / 4;
+    const co = Math.cos(a),
+      si = Math.sin(a);
+    const length = 16 + random() * 5;
+    const bend = 3 + random() * 4;
+    const lit = co + si < 0;
+    for (let i = 1; i <= length; i++) {
+      const t = i / length,
+        arc = bend * t * t;
+      const px = x + co * i - si * arc,
+        py = y + si * i + co * arc;
+      if (i % 3 === 0) {
+        const span = Math.sin(Math.PI * t) * 4.5;
+        for (const side of [-1, 1])
+          pixelLine(
+            c,
+            side === 1 ? "#55794d" : "#8faa65",
+            px,
+            py,
+            px + co * 4 - si * side * span,
+            py + si * 4 + co * side * span,
+            2,
+          );
       }
-      rect(
-        c,
-        tip ? "#9cc066" : t > length / 2 ? "#79a64c" : "#5f8a3c",
-        px,
-        py,
-        1,
-        1,
-      );
+      rect(c, lit ? "#a6b978" : "#70945a", px, py, 2, 1);
     }
   }
-  rect(c, "#6b4a2a", x - 2, y - 1, 1, 1);
-  rect(c, "#8a6a48", x - 1, y - 1, 3, 3);
-  rect(c, "#b08c5e", x - 1, y - 1, 1, 1);
+  rect(c, "#b99865", x - 2, y - 2, 3, 3);
 }
-
-export function drawBush(c: Ctx, x: number, y: number, r = 3) {
+export function drawBush(c: Ctx, x: number, y: number, r = 5) {
   disc(c, SHADOW, x + 1, y + 2, r);
-  disc(c, "#46622f", x, y, r);
-  disc(c, "#6a8a40", x - 0.5, y - 0.5, r * 0.6);
+  disc(c, "#536d44", x, y, r);
+  disc(c, "#637e4c", x - r * 0.5, y - 1, r * 0.72);
+  disc(c, "#879952", x - 1, y - r * 0.3, r * 0.6);
+  rect(c, "#a4ac68", x - 2, y - r * 0.55, 2, 1);
 }
 
 /** A parked car seen from above, pointing `upright` (along y) or across. */
@@ -229,23 +270,28 @@ export function drawCar(
   y: number,
   upright = true,
 ) {
-  // Both orientations use the same 9 × 16 body and glazing.
+  // A 16 × 32 touring car at the same pixel density as the racing kart.
   const part = (paint: string, dx: number, dy: number, w: number, h: number) =>
     upright
       ? rect(c, paint, x + dx, y + dy, w, h)
       : rect(c, paint, x + dy, y + dx, h, w);
-  part(SHADOW, 2, 3, 9, 15);
-  part("#283b3b", 1, 0, 7, 16);
-  part("#283b3b", 0, 2, 9, 12);
-  part(colour, 1, 1, 7, 14);
-  part("#39555e", 1, 4, 7, 3);
-  part("#93b9ba", 2, 4, 4, 1);
-  part("#2d444a", 2, 11, 5, 2);
-  part("rgba(255,255,255,0.32)", 2, 7, 4, 2);
-  part("#f1e8c7", 1, 1, 2, 1);
-  part("#f1e8c7", 6, 1, 2, 1);
-  part("#cf6c54", 1, 14, 2, 1);
-  part("#cf6c54", 6, 14, 2, 1);
+  part(SHADOW, 3, 4, 15, 29);
+  part(colour, 3, 0, 10, 32);
+  part(colour, 1, 1, 14, 30);
+  part(colour, 0, 4, 16, 24);
+  part("rgba(251,235,207,0.36)", 1, 4, 1, 23);
+  part("rgba(65,69,65,0.20)", 13, 3, 2, 25);
+  part("#53747a", 2, 7, 12, 6);
+  part("#a6c2ba", 3, 7, 9, 2);
+  part("#c3d2c4", 3, 9, 3, 1);
+  part(colour, 3, 12, 10, 9);
+  part("rgba(255,245,218,0.27)", 3, 12, 7, 2);
+  part("#596f73", 3, 21, 10, 5);
+  part("#91a9a5", 4, 21, 8, 1);
+  for (const edge of [1, 12]) {
+    part("#f1e8c7", edge, 2, 3, 2);
+    part("#ae6556", edge, 28, 3, 2);
+  }
 }
 export const CAR_COLOURS = [
   "#bd4c42",

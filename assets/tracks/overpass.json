@@ -14,16 +14,16 @@
   },
   "grandstands": [
     {
-      "x": 520,
-      "y": 1712,
-      "width": 380,
-      "height": 58
+      "x": 560,
+      "y": 1708,
+      "width": 428,
+      "height": 84
     },
     {
-      "x": 2050,
-      "y": 1440,
-      "width": 320,
-      "height": 60
+      "x": 2026,
+      "y": 1416,
+      "width": 368,
+      "height": 100
     }
   ],
   "anchors": [
