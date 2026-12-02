@@ -2,7 +2,6 @@ import { createServer } from "node:http";
 import { readFile, stat, realpath } from "node:fs/promises";
 import { resolve, relative, extname, isAbsolute } from "node:path";
 import { fileURLToPath } from "node:url";
-import { networkInterfaces } from "node:os";
 
 const root = fileURLToPath(new URL("../dist/", import.meta.url));
 const types = {
@@ -58,38 +57,5 @@ export function makeServer(directory = root) {
       res.writeHead(error instanceof URIError ? 400 : 404);
       res.end();
     }
-  });
-}
-if (
-  process.argv[1]?.endsWith("serve.mjs") &&
-  resolve(process.argv[1]) === fileURLToPath(import.meta.url)
-) {
-  const host = process.argv.includes("--lan") ? "0.0.0.0" : "127.0.0.1";
-  const port = Number(process.env.PORT || 8080);
-  try {
-    await stat(resolve(root, "index.html"));
-  } catch {
-    console.error(
-      "Build first with npm run build (or extract the complete PC hosting bundle).",
-    );
-    process.exit(1);
-  }
-  const server = makeServer();
-  server.on("error", (error) => {
-    console.error(`Cannot serve Slipstream: ${error.message}`);
-    process.exitCode = 1;
-  });
-  server.listen(port, host, () => {
-    console.log(`Slipstream: http://localhost:${port}/`);
-    if (host === "0.0.0.0")
-      for (const addresses of Object.values(networkInterfaces()))
-        for (const address of addresses || [])
-          if (address.family === "IPv4" && !address.internal)
-            console.log(
-              `Same-network players: http://${address.address}:${port}/`,
-            );
-    console.log(
-      "Keep this terminal open. Press Ctrl+C to stop. Each browser runs its own race.",
-    );
   });
 }

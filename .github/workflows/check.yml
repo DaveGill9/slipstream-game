@@ -30,4 +30,5 @@ jobs:
             server-dist/
             scripts/start-online.mjs
             Start-Multiplayer.cmd
+            Start-Multiplayer.command
             docs/MULTIPLAYER.md

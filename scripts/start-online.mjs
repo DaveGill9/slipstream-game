@@ -8,8 +8,12 @@ import { createHash } from "node:crypto";
 import { Resolver } from "node:dns/promises";
 import { get as httpsGet } from "node:https";
 import { setTimeout as delay } from "node:timers/promises";
+// One launcher for Mac and Windows: Start-Multiplayer.command and
+// Start-Multiplayer.cmd (or `npm start`) only find Node and run this script.
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 process.chdir(root);
+if (Number(process.versions.node.split(".")[0]) < 22)
+  throw Error("Install Node.js 22.12 or newer from https://nodejs.org/");
 // By default the game page is served from this computer through the same tunnel,
 // so players always get the exact build the server is running.
 // Set PUBLIC_GAME_URL to send players to a separately hosted copy instead.
@@ -31,8 +35,13 @@ while (!(await isFree(port))) {
 }
 if (port !== preferredPort)
   console.log(`Port ${preferredPort} is busy, using port ${port} instead.`);
-if (Number(process.versions.node.split(".")[0]) < 22)
-  throw Error("Install Node.js 22 or newer from https://nodejs.org/");
+const npm = (...args) =>
+  spawnSync("npm", args, { stdio: "inherit", shell: true }).status === 0;
+// From a source checkout, install dependencies on the first run.
+if (existsSync("package.json") && existsSync("src") && !existsSync("node_modules")) {
+  console.log("First run: installing game dependencies…");
+  if (!npm("ci")) throw Error("Dependency installation failed. Check the messages above.");
+}
 // From a source checkout, rebuild when any game source is newer than the
 // last build, so edits are picked up just by relaunching.
 const newest = (path) => {
@@ -57,19 +66,30 @@ if (existsSync("package.json") && existsSync("node_modules") && existsSync("src"
   );
   if (changed > built) {
     console.log("Game files changed: rebuilding (takes a moment)…");
-    const result = spawnSync("npm", ["run", "build"], {
-      stdio: "inherit",
-      shell: true,
-    });
-    if (result.status !== 0)
+    if (!npm("run", "build"))
       throw Error("Build failed. Check the messages above.");
   }
 }
 if (!existsSync("server-dist/server.mjs") || !existsSync("dist/index.html"))
   throw Error(
-    "Game is not built yet. Run: npm ci && npm run build  (the Start-Multiplayer launchers do this automatically).",
+    "Game files are missing. Use the whole Slipstream folder and try again.",
   );
 let cloudflared = process.env.CLOUDFLARED_PATH || "cloudflared";
+if (
+  process.platform !== "win32" &&
+  !process.env.CLOUDFLARED_PATH &&
+  spawnSync(cloudflared, ["--version"], { stdio: "ignore" }).error
+)
+  throw Error(
+    process.platform === "darwin"
+      ? "Install the tunnel client with: brew install cloudflared"
+      : "Install cloudflared from https://github.com/cloudflare/cloudflared/releases",
+  );
+// Keep a Mac awake (but let the display sleep) while hosting.
+if (process.platform === "darwin")
+  spawn("caffeinate", ["-i", "-w", String(process.pid)], { stdio: "ignore" })
+    .on("error", () => {})
+    .unref();
 if (process.platform === "win32" && !process.env.CLOUDFLARED_PATH) {
   const arch = process.arch === "arm64" ? "arm64" : "amd64";
   const name = `cloudflared-windows-${arch}.exe`;
@@ -193,8 +213,11 @@ server.stdout.on("data", (chunk) => {
     console.log(
       `\nOPEN THIS LINK TO CREATE YOUR ROOM:\n${url}\n\nChoose RACE WITH FRIENDS, then CREATE A ROOM and COPY INVITE LINK to invite your friends.\nKeep this window open and your computer awake during races.\nThe server link changes when this launcher restarts. Old invites then stop working.\nCtrl+C stops hosting.\n`,
     );
-    if (process.platform === "darwin" && process.argv.includes("--open")) {
-      const browser = spawn("open", [url.toString()], { stdio: "ignore" });
+    if (process.argv.includes("--open")) {
+      const browser =
+        process.platform === "win32"
+          ? spawn("cmd", ["/c", "start", "", url.toString()], { stdio: "ignore" })
+          : spawn(process.platform === "darwin" ? "open" : "xdg-open", [url.toString()], { stdio: "ignore" });
       browser.on("error", () =>
         console.error("Could not open your browser. Open the link above manually."),
       );

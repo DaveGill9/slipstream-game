@@ -3,7 +3,7 @@ import { randomBytes } from "node:crypto";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { performance } from "node:perf_hooks";
-import { makeServer } from "../scripts/serve.mjs";
+import { makeServer } from "./static.mjs";
 import { Room } from "./rooms.mjs";
 export function startServer({
   port = Number(process.env.PORT || 8080),

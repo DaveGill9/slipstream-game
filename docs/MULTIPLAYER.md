@@ -9,7 +9,7 @@
 
 Keep the Terminal window and MacBook lid open while playing. The launcher prevents idle sleep for the hosting session. Press **Ctrl+C** in that window to stop hosting. Each restart creates a new public address, so copy fresh invites. No router port forwarding or Cloudflare account is required. Internet access is needed, and Quick Tunnels are temporary playtesting links rather than permanent hosting.
 
-To start from Terminal instead: `bash Start-Multiplayer.command`.
+To start from Terminal instead: `npm start`. Both launchers only start `scripts/start-online.mjs`, which does the rest.
 
 ## On the host Windows PC
 
@@ -24,7 +24,7 @@ Keep the launcher window open and the PC awake throughout the race. The temporar
 
 If a coworker can't load the link, their company network may block `trycloudflare.com`; try from a phone hotspot or home network to confirm.
 
-The guest only needs a browser. No Node.js, tunnel client or account is needed on the guest's machine. The first person to create the room controls race starts and rematches. Up to eight human racers can join. Bots remain in solo practice.
+The guest only needs a browser. No Node.js, tunnel client or account is needed on the guest's machine. The first person to create the room controls race starts and rematches. Up to ten racers can join. Bots remain in solo practice.
 
 ## Racing
 
@@ -42,7 +42,7 @@ npm run multiplayer
 
 Open `http://localhost:8080/` on the host and choose **RACE WITH FRIENDS**. On another LAN machine, use the host's LAN IP in both the browser URL and server address. For browser QA the default local server address is filled automatically on localhost. The server serves only `dist/` and accepts WebSockets at `/race`.
 
-The Windows release has the server and dependencies bundled into `server-dist/server.mjs`, so it needs no npm install. `scripts/start-online.mjs` launches the bundled server bound to localhost plus the tunnel. A manually installed tunnel client can be selected via `CLOUDFLARED_PATH`.
+The game server and its dependencies are bundled into `server-dist/server.mjs`, so a prepared bundle (`dist/`, `server-dist/`, `scripts/start-online.mjs` and a launcher) needs no npm install. `scripts/start-online.mjs` launches the bundled server bound to localhost plus the tunnel. A manually installed tunnel client can be selected via `CLOUDFLARED_PATH`.
 
 ## Implementation and limits
 
