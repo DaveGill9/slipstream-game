@@ -50,7 +50,7 @@ For a local multiplayer server without the tunnel: `npm run build`, then `npm ru
 
 ## Track editing
 
-Tracks live in `assets/tracks/`. Foundry (`foundry.json`) is a Tiled map: edit the **Racing line** polyline's points, the **Timing** start point (keep it on the horizontal southern straight) and the **Grandstands** rectangles; map properties set road width and world bounds. Overpass and Valencia Streets are plain JSON lists of centreline points. `src/track.ts` derives the road, walls, checkpoints, bot route and grid from each file, so nothing else needs updating. Start straights must run left to right.
+Tracks live in `assets/tracks/`. Foundry (`foundry.json`) is a Tiled map: edit the **Racing line** polyline's points, the **Timing** start point (keep it on the horizontal southern straight), the **Grandstands** rectangles and the **Scenery** rectangles (their class names the decoration, such as `factory`, `containers` or `heaps`); map properties set road width and world bounds. Overpass and Valencia Streets are plain JSON lists of centreline points, with their decorations listed under `scenery`. Keep grandstands and decorations clear of the walls; `npm test` checks it. `src/track.ts` derives the road, walls, checkpoints, bot route and grid from each file, so nothing else needs updating. Start straights must run left to right.
 
 ## Online implementation
 

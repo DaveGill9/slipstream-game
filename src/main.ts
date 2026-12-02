@@ -10,7 +10,8 @@ import { podiumContent, championContent } from "./podium";
 import { GameAudio } from "./audio";
 import { Menu } from "./menu";
 import { Hud } from "./hud";
-import { paintScenery, paintTrackside } from "./scenery";
+import { paintTrack, paintDeck, deckSize, chevron, CHEVRONS } from "./art";
+import { SKILLS, type Skill } from "./bots";
 const defaultHandling = { ...tuning };
 const audio = new GameAudio();
 const menu = new Menu();
@@ -44,32 +45,7 @@ import {
   type Input,
   type Kart,
 } from "./simulation";
-import {
-  tracks,
-  trackIds,
-  defaultTrack,
-  LAYER,
-  PAD,
-  WALL_GAP,
-  type Track,
-} from "./track";
-type Pad = Track["pads"][number];
-/** One painted chevron on a boost pad, `along` px from the pad's centre. */
-function chevron(pad: Pad, along: number) {
-  const c = Math.cos(pad.angle),
-    s = Math.sin(pad.angle);
-  return [
-    [along - 4, -9],
-    [along + 1, -9],
-    [along + 6, 0],
-    [along + 1, 9],
-    [along - 4, 9],
-    [along + 2, 0],
-  ].map(([x, y]) => ({ x: pad.x + x * c - y * s, y: pad.y + x * s + y * c }));
-}
-/** Colours of the striped guard rails of easy mode. */
-const RAIL = ["#f0c94a", "#ece9d8"];
-const CHEVRONS = [-9, -1, 7];
+import { tracks, trackIds, defaultTrack, LAYER, type Track } from "./track";
 // Drift spark colours by charge: warming up, small boost, big boost.
 const SPARKS = [0xeef2e6, 0x6cc6ff, 0xffa24a];
 /** Default karts in a solo practice race; online rooms hold up to MAX_KARTS. */
@@ -82,17 +58,25 @@ interface Options {
   bots: number;
   /** Solo easy mode: guard rails, 70 km/h and a longer countdown. */
   easy: boolean;
+  /** How hard the computer karts try in a solo race. */
+  skill: Skill;
   /** Kart-up camera (turns so the kart drives up the screen). null = not
    * chosen yet: on in easy mode, off otherwise. */
   kartUp: boolean | null;
 }
 const loadOptions = (): Options => {
-  const options: Options = { bots: SOLO_KARTS - 1, easy: false, kartUp: null };
+  const options: Options = {
+    bots: SOLO_KARTS - 1,
+    easy: false,
+    skill: "normal",
+    kartUp: null,
+  };
   try {
     const data = JSON.parse(localStorage.getItem(optionsKey) || "{}");
     if (Number.isInteger(data?.bots))
       options.bots = Math.max(0, Math.min(MAX_KARTS - 1, data.bots));
     if (typeof data?.easy === "boolean") options.easy = data.easy;
+    if (SKILLS.includes(data?.skill)) options.skill = data.skill;
     if (typeof data?.kartUp === "boolean") options.kartUp = data.kartUp;
   } catch {
     /* Storage may be disabled: use the defaults. */
@@ -115,19 +99,6 @@ const noResults: RaceResults = {
 // announced (online positions can flicker for a frame), and how long a
 // callout or position arrow stays up.
 const CALLOUT = { settle: 0.6, show: 3, arrow: 2.5 };
-// Zebra crossings on street circuits, as distances after the start line.
-const CROSSINGS = [1100, 4650, 7300, 10600];
-const ROOFS = [
-  "#b9694d",
-  "#c98a5b",
-  "#d8ccb0",
-  "#e3ddc9",
-  "#9aa3a6",
-  "#6f7c88",
-  "#b25a48",
-  "#c7b48a",
-];
-const PARKED = ["#c8553d", "#e7eee2", "#3f6c8f", "#e3c66a", "#2f3a3c"];
 const names = [
   "YOU",
   "BLUE",
@@ -255,6 +226,11 @@ class Race extends Phaser.Scene {
   /** The background camera's straight drift: start of the view's centre,
    * velocity (px/s) and seconds since it began. */
   attractCam = { x: 0, y: 0, vx: 0, vy: 0, t: 0 };
+  /** How far the physics is through to its next 60 Hz step, 0 to 1. Karts
+   * are drawn that far along their last step (see pose()). */
+  renderAlpha = 1;
+  /** The race camera's unrounded scroll (see update()). */
+  camFloat = { x: 0, y: 0 };
   /** The circuit a menu background is fading over to. */
   fadeTarget?: { track: Track; easy: boolean };
   /** The fade out has finished: swap circuits on the next frame. */
@@ -366,7 +342,7 @@ class Race extends Phaser.Scene {
   }
   /** A fresh solo race on the current track with the chosen bots. */
   soloSim() {
-    return new Simulation(
+    const sim = new Simulation(
       this.soloKarts,
       new Set([0]),
       this.track,
@@ -374,6 +350,8 @@ class Race extends Phaser.Scene {
       false,
       this.easy,
     );
+    sim.botSkill = this.options.skill;
+    return sim;
   }
   /** Whether the moving menu background is showing (see ATTRACT). */
   get attracting() {
@@ -587,410 +565,25 @@ class Race extends Phaser.Scene {
       this.cameras.main.removeBounds();
     else this.cameras.main.setBounds(0, 0, WORLD.width, WORLD.height);
   }
-  /** The stretch of road on top of the bridge, drawn on any canvas. */
-  paintDeck(c: CanvasRenderingContext2D, half: number) {
-    const { ROAD, atDistance, bridge } = this.track;
-    if (!bridge) return;
-    const stroke = (width: number, colour: string, dash: number[] = []) => {
-      c.beginPath();
-      for (let d = -half; d <= half; d += 10) {
-        const p = atDistance(bridge.over + d);
-        d === -half ? c.moveTo(p.x, p.y) : c.lineTo(p.x, p.y);
-      }
-      c.lineCap = "butt";
-      c.lineWidth = width;
-      c.strokeStyle = colour;
-      c.setLineDash(dash);
-      c.stroke();
-      c.setLineDash([]);
-    };
-    if (this.easy) {
-      stroke(ROAD + 20, "#40574e");
-      stroke(ROAD + 16, RAIL[0]);
-    } else {
-      stroke(ROAD + 64, "#40574e");
-      stroke(ROAD + 60, "#a9b5a5");
-      stroke(ROAD + 44, "#7d8a80");
-      stroke(ROAD + 16, "#e7e4ca");
-    }
-    stroke(ROAD, "#4a5252");
-    stroke(1, "#939887", [12, 22]);
-  }
-  /** City blocks for a street circuit: side streets on a grid, with
-   * buildings, small parks and car parks on every lot clear of the road. */
-  paintCity(c: CanvasRenderingContext2D, random: () => number) {
-    const { WORLD, ROAD, nearest, grandstands, sign } = this.track;
-    const clear = ROAD / 2 + 46,
-      BLOCK = { width: 236, height: 212, street: 30 };
-    c.fillStyle = "#7b7f7b";
-    for (let x = 20; x < WORLD.width; x += BLOCK.width)
-      c.fillRect(x, 0, BLOCK.street, WORLD.height);
-    for (let y = 20; y < WORLD.height; y += BLOCK.height)
-      c.fillRect(0, y, WORLD.width, BLOCK.street);
-    c.fillStyle = "#a5a79f";
-    for (let x = 20; x < WORLD.width; x += BLOCK.width)
-      for (let y = 0; y < WORLD.height; y += 26)
-        c.fillRect(x + BLOCK.street / 2 - 1, y, 2, 12);
-    for (let y = 20; y < WORLD.height; y += BLOCK.height)
-      for (let x = 0; x < WORLD.width; x += 26)
-        c.fillRect(x, y + BLOCK.street / 2 - 1, 12, 2);
-    const reserved = grandstands.map((g) => ({
-      x: g.x - 14,
-      y: g.y - 14,
-      w: g.width + 28,
-      h: g.height + 28,
-    }));
-    if (sign) reserved.push({ x: sign.x - 10, y: sign.y - 10, w: 340, h: 52 });
-    const free = (x: number, y: number, w: number, h: number) => {
-      for (let i = 0; i <= 3; i++)
-        for (let j = 0; j <= 3; j++)
-          if (
-            nearest({ x: x + (w * i) / 3, y: y + (h * j) / 3 }).distance < clear
-          )
-            return false;
-      return !reserved.some(
-        (r) => x < r.x + r.w && x + w > r.x && y < r.y + r.h && y + h > r.y,
-      );
-    };
-    const tree = (x: number, y: number) => {
-      c.fillStyle = "#526a3b";
-      c.fillRect(x - 6, y - 3, 14, 11);
-      c.fillRect(x - 3, y - 6, 9, 17);
-      c.fillStyle = "#82964f";
-      c.fillRect(x - 4, y - 4, 8, 8);
-      c.fillStyle = "#9aab64";
-      c.fillRect(x - 2, y - 3, 3, 3);
-    };
-    const lot = (x: number, y: number, w: number, h: number) => {
-      const kind = random();
-      if (kind < 0.13) {
-        // A small park.
-        c.fillStyle = "#5d7242";
-        c.fillRect(x, y, w, h);
-        c.fillStyle = "#6e834c";
-        c.fillRect(x + 3, y + 3, w - 6, h - 6);
-        for (let i = 0; i < 2 + Math.floor((w * h) / 4500); i++)
-          tree(x + 12 + random() * (w - 24), y + 12 + random() * (h - 24));
-        return;
-      }
-      if (kind < 0.22) {
-        // A car park: bays along the top and bottom, some of them taken.
-        c.fillStyle = "#585d5d";
-        c.fillRect(x, y, w, h);
-        for (let bx = x + 6; bx < x + w - 14; bx += 14)
-          for (const by of [y + 5, y + h - 25]) {
-            c.fillStyle = "#b9bcb4";
-            c.fillRect(bx, by, 1, 20);
-            if (random() < 0.55) {
-              c.fillStyle = PARKED[Math.floor(random() * PARKED.length)];
-              c.fillRect(bx + 3, by + 2, 9, 16);
-              c.fillStyle = "#1f2a2a";
-              c.fillRect(bx + 4, by + 5, 7, 4);
-            }
-          }
-        return;
-      }
-      // A building seen from above: shadow, roof, parapet, rooftop units.
-      c.fillStyle = "rgba(28, 38, 38, 0.38)";
-      c.fillRect(x + 6, y + 8, w, h);
-      c.fillStyle = ROOFS[Math.floor(random() * ROOFS.length)];
-      c.fillRect(x, y, w, h);
-      if (random() < 0.4) {
-        // A pitched roof: one half in shade.
-        c.fillStyle = "rgba(0, 0, 0, 0.13)";
-        if (w > h) c.fillRect(x, y + h / 2, w, h / 2);
-        else c.fillRect(x + w / 2, y, w / 2, h);
-      }
-      c.lineWidth = 2;
-      c.strokeStyle = "rgba(0, 0, 0, 0.28)";
-      c.strokeRect(x + 1, y + 1, w - 2, h - 2);
-      c.strokeStyle = "rgba(255, 255, 255, 0.25)";
-      c.strokeRect(x + 4, y + 4, w - 8, h - 8);
-      for (let i = 0; i < 1 + Math.floor(random() * 3); i++) {
-        const ux = Math.round(x + 10 + random() * (w - 30)),
-          uy = Math.round(y + 10 + random() * (h - 28));
-        c.fillStyle = "rgba(0, 0, 0, 0.3)";
-        c.fillRect(ux + 2, uy + 3, 10, 8);
-        c.fillStyle = "#c9ccc6";
-        c.fillRect(ux, uy, 10, 8);
-        c.fillStyle = "#858a86";
-        c.fillRect(ux + 2, uy + 2, 6, 4);
-      }
-    };
-    const gap = 8,
-      w = BLOCK.width - BLOCK.street - gap * 2,
-      h = BLOCK.height - BLOCK.street - gap * 2;
-    for (
-      let bx = 20 + BLOCK.street + gap - BLOCK.width;
-      bx < WORLD.width;
-      bx += BLOCK.width
-    )
-      for (
-        let by = 20 + BLOCK.street + gap - BLOCK.height;
-        by < WORLD.height;
-        by += BLOCK.height
-      ) {
-        // One big lot if the whole block is clear (sometimes), else quarters.
-        if (random() < 0.4 && free(bx, by, w, h)) {
-          lot(bx, by, w, h);
-          continue;
-        }
-        const hw = (w - 6) / 2,
-          hh = (h - 6) / 2;
-        for (const qx of [bx, bx + hw + 6])
-          for (const qy of [by, by + hh + 6])
-            if (free(qx, qy, hw, hh)) lot(qx, qy, hw, hh);
-      }
-  }
+  /** Paints the current track (and its bridge deck) into textures. The
+   * picture itself is drawn by src/art.ts. */
   makeTrack() {
-    const {
-      WORLD,
-      ROAD,
-      points,
-      offset,
-      nearest,
-      START,
-      gridPosition,
-      wallVertices,
-      grandstands,
-      bridge,
-      sign,
-      name,
-    } = this.track;
-    const easy = this.easy,
-      key = this.track.id + (easy ? "-easy" : "");
+    const { WORLD, bridge } = this.track;
+    const key = this.track.id + (this.easy ? "-easy" : "");
     const tex = this.textures.createCanvas(
       `track-${key}`,
       WORLD.width,
       WORLD.height,
     )!;
-    const c = tex.context;
-    const street = this.track.theme === "street";
-    let seed = 73;
-    const random = () => {
-      seed = (seed * 1664525 + 1013904223) >>> 0;
-      return seed / 4294967296;
-    };
-    c.fillStyle = street ? "#8e908a" : "#6e834c";
-    c.fillRect(0, 0, WORLD.width, WORLD.height);
-    for (let i = 0; i < 47000; i++) {
-      c.fillStyle = street
-        ? ["#949690", "#888a84", "#9a9c96"][i % 3]
-        : ["#748952", "#677e46", "#7a8d55"][i % 3];
-      c.fillRect(
-        Math.floor(random() * WORLD.width),
-        Math.floor(random() * WORLD.height),
-        2,
-        2,
-      );
-    }
-    if (street) this.paintCity(c, random);
-    const decorated = paintScenery(c, this.track.scenery);
-    const path = () => {
-      c.beginPath();
-      points.forEach((p, i) =>
-        i ? c.lineTo(Math.round(p.x), Math.round(p.y)) : c.moveTo(p.x, p.y),
-      );
-      c.closePath();
-    };
-    c.lineJoin = "round";
-    path();
-    c.strokeStyle = street ? "#b3b5ad" : "#a89b75";
-    c.lineWidth = ROAD + 38;
-    c.stroke();
-    path();
-    c.strokeStyle = street ? "#d9dad2" : "#e7e4ca";
-    c.lineWidth = ROAD + 16;
-    c.stroke();
-    for (let side of [-1, 1])
-      for (let i = 0; i < points.length; i++) {
-        const a = offset(i, side * (ROAD / 2 + 4)),
-          b = offset((i + 1) % points.length, side * (ROAD / 2 + 4));
-        c.beginPath();
-        c.moveTo(a.x, a.y);
-        c.lineTo(b.x, b.y);
-        c.strokeStyle = Math.floor(i / 2) % 2 ? "#dfded0" : "#bd4c42";
-        c.lineWidth = 9;
-        c.stroke();
-      }
-    path();
-    c.strokeStyle = "#444c4c";
-    c.lineWidth = ROAD;
-    c.stroke();
-    path();
-    c.strokeStyle = "#939887";
-    c.lineWidth = 1;
-    c.setLineDash([12, 22]);
-    c.stroke();
-    c.setLineDash([]);
-    for (let i = 0; i < 26000; i++) {
-      const p = { x: random() * WORLD.width, y: random() * WORLD.height };
-      if (nearest(p).distance < ROAD / 2 - 3) {
-        c.fillStyle = i % 2 ? "#4b5251" : "#3f4747";
-        c.fillRect(Math.round(p.x), Math.round(p.y), 1, 1);
-      }
-    }
-    for (const side of [-1, 1]) {
-      for (let i = 0; i < points.length; i++) {
-        const vertices = wallVertices(i, side, easy ? 0 : undefined);
-        c.beginPath();
-        vertices.forEach((p, j) =>
-          j ? c.lineTo(p.x, p.y) : c.moveTo(p.x, p.y),
-        );
-        c.closePath();
-        // Guard rails are striped so they stand out from an ordinary wall.
-        c.fillStyle = easy
-          ? RAIL[Math.floor(i / 3) % 2]
-          : street
-            ? "#d0d2ca"
-            : "#a9b5a5";
-        c.fill();
-      }
-      c.beginPath();
-      points.forEach((_, i) => {
-        const p = offset(i, side * (ROAD / 2 + (easy ? 0 : WALL_GAP)));
-        i ? c.lineTo(p.x, p.y) : c.moveTo(p.x, p.y);
-      });
-      c.closePath();
-      c.lineWidth = 2;
-      c.strokeStyle = street ? "#4d5352" : "#40574e";
-      c.stroke();
-    }
-    if (street) {
-      // Zebra crossings, and street lamps outside the barriers.
-      for (const at of CROSSINGS) {
-        const s = this.track.startDistance + at,
-          a = this.track.atDistance(s - 5),
-          b = this.track.atDistance(s + 5);
-        c.save();
-        c.translate((a.x + b.x) / 2, (a.y + b.y) / 2);
-        c.rotate(Math.atan2(b.y - a.y, b.x - a.x));
-        c.fillStyle = "#d4d5c9";
-        for (let y = -ROAD / 2 + 7; y < ROAD / 2 - 10; y += 14)
-          c.fillRect(-12, y, 24, 7);
-        c.restore();
-      }
-      for (const side of [-1, 1])
-        for (let i = 0; i < points.length; i += 27) {
-          const p = offset(i, side * (ROAD / 2 + 38));
-          c.fillStyle = "#2e3436";
-          c.fillRect(Math.round(p.x) - 2, Math.round(p.y) - 2, 5, 5);
-          c.fillStyle = "#f6e9a8";
-          c.fillRect(Math.round(p.x) - 1, Math.round(p.y) - 1, 3, 3);
-        }
-    }
-    if (this.track.trackside) paintTrackside(c, this.track);
-    // Chequered timing line and grid boxes, painted on the southern straight.
-    for (let x = 0; x < 3; x++)
-      for (let y = 0; y < 16; y++) {
-        c.fillStyle = (x + y) % 2 ? "#e9e8d4" : "#243634";
-        c.fillRect(START.x + x * 5, START.y - 64 + y * 8, 5, 8);
-      }
-    for (let i = 0; i < MAX_KARTS; i++) {
-      const { x, y } = gridPosition(i);
-      c.strokeStyle = "#a3a797";
-      c.lineWidth = 1;
-      c.strokeRect(x - 15, y - 10, 26, 20);
-    }
-    // Trees. A street circuit has its own, in the city's parks.
-    for (let i = 0; i < (street ? 0 : 230); i++) {
-      const p = {
-        x: 40 + random() * (WORLD.width - 80),
-        y: 40 + random() * (WORLD.height - 80),
-      };
-      if (nearest(p).distance < 125) continue;
-      if (
-        decorated.some(
-          (b) =>
-            p.x > b.x - 12 &&
-            p.x < b.x + b.w + 12 &&
-            p.y > b.y - 12 &&
-            p.y < b.y + b.h + 12,
-        )
-      )
-        continue;
-      c.fillStyle = "#526a3b";
-      c.fillRect(p.x - 6, p.y - 3, 14, 11);
-      c.fillRect(p.x - 3, p.y - 6, 9, 17);
-      c.fillStyle = "#82964f";
-      c.fillRect(p.x - 4, p.y - 4, 8, 8);
-      c.fillStyle = "#9aab64";
-      c.fillRect(p.x - 2, p.y - 3, 3, 3);
-    }
-    // Grandstands seen directly from above.
-    for (const { x, y, width: w, height: h } of grandstands) {
-      c.fillStyle = "#263d38";
-      c.fillRect(x + 5, y + 6, w, h);
-      c.fillStyle = "#b9bba5";
-      c.fillRect(x, y, w, h);
-      for (let row = 0; row < 4; row++) {
-        c.fillStyle = row % 2 ? "#6a8982" : "#54716c";
-        c.fillRect(x + 7, y + 7 + row * 12, w - 14, 8);
-      }
-    }
-    if (sign) {
-      c.font = "bold 18px monospace";
-      c.fillStyle = "#d0b963";
-      c.fillRect(sign.x, sign.y, c.measureText(name).width + 28, 30);
-      c.fillStyle = "#293e35";
-      c.fillText(name, sign.x + 14, sign.y + 22);
-    }
-    // Boost pads: a dark plate with a yellow rim and three chevrons. The
-    // moving shine is drawn on top each frame (see drawPads).
-    for (const pad of this.track.pads) {
-      c.save();
-      c.translate(pad.x, pad.y);
-      c.rotate(pad.angle);
-      c.fillStyle = "#1f2a2a";
-      c.fillRect(
-        -PAD.length / 2 - 2,
-        -PAD.width / 2 - 2,
-        PAD.length + 4,
-        PAD.width + 4,
-      );
-      c.fillStyle = "#e3c66a";
-      c.fillRect(-PAD.length / 2, -PAD.width / 2, PAD.length, PAD.width);
-      c.fillStyle = "#2c3638";
-      c.fillRect(
-        -PAD.length / 2 + 2,
-        -PAD.width / 2 + 2,
-        PAD.length - 4,
-        PAD.width - 4,
-      );
-      c.restore();
-      for (const along of CHEVRONS) {
-        c.beginPath();
-        chevron(pad, along).forEach((p, i) =>
-          i ? c.lineTo(p.x, p.y) : c.moveTo(p.x, p.y),
-        );
-        c.closePath();
-        c.fillStyle = "#a88f3e";
-        c.fill();
-      }
-    }
+    paintTrack(tex.context, this.track, this.easy);
+    tex.refresh();
     if (bridge) {
-      // The bridge's shadow falls on the road underneath. The deck itself
-      // is a separate image drawn above the karts that pass below it.
-      const half = ROAD / 2 + 34;
-      c.save();
-      c.translate(7, 9);
-      c.globalAlpha = 0.3;
-      c.beginPath();
-      for (let d = -half; d <= half; d += 10) {
-        const p = this.track.atDistance(bridge.over + d);
-        d === -half ? c.moveTo(p.x, p.y) : c.lineTo(p.x, p.y);
-      }
-      c.lineWidth = ROAD + 64;
-      c.strokeStyle = "#101c1a";
-      c.stroke();
-      c.restore();
-      const size = Math.ceil(half * 2 + ROAD + 80);
+      const size = deckSize(this.track);
       const deck = this.textures.createCanvas(`deck-${key}`, size, size)!;
       deck.context.translate(size / 2 - bridge.x, size / 2 - bridge.y);
-      this.paintDeck(deck.context, half);
+      paintDeck(deck.context, this.track, this.easy);
       deck.refresh();
     }
-    tex.refresh();
   }
   makeKarts() {
     for (let i = 0; i < colors.length; i++) {
@@ -1038,10 +631,10 @@ class Race extends Phaser.Scene {
   }
   garage() {
     this.state = "garage";
-    const { bots, easy } = this.options;
+    const { bots, easy, skill } = this.options;
     this.openMenu(
       "SLIPSTREAM",
-      `${this.soloKarts} KART${this.soloKarts === 1 ? "" : "S"}  /  ${LAPS} LAPS${easy ? "  /  EASY" : ""}`,
+      `${this.soloKarts} KART${this.soloKarts === 1 ? "" : "S"}  /  ${LAPS} LAPS${bots && skill !== "normal" ? `  /  ${skill.toUpperCase()} BOTS` : ""}${easy ? "  /  EASY" : ""}`,
       "main",
     )
       .button("SOLO PRACTICE", () => this.start(), {
@@ -1074,6 +667,16 @@ class Race extends Phaser.Scene {
           this.garage();
         },
         { key: `${bots === 0 ? "NONE" : bots}  \u25B8` },
+      )
+      .button(
+        "BOT SKILL",
+        () => {
+          this.options.skill =
+            SKILLS[(SKILLS.indexOf(skill) + 1) % SKILLS.length];
+          this.saveOptions();
+          this.garage();
+        },
+        { key: `${skill.toUpperCase()}  \u25B8` },
       )
       .button(
         "EASY MODE",
@@ -1424,6 +1027,24 @@ class Race extends Phaser.Scene {
       audio.beep();
     }
   }
+  /**
+   * Where a kart is drawn. Physics runs at a fixed 60 steps a second, but
+   * screens refresh at 60, 120, 144 Hz...: drawing the body itself made a
+   * fast kart jump a whole step on some frames and stand still on others,
+   * so it looked like it was shaking. Instead it is drawn part of the way
+   * through its last step, `alpha` of a step on from where that step began,
+   * which moves it the same amount every frame. (Matter's velocity is the
+   * distance moved in the last step.)
+   */
+  pose(k: Kart, alpha = this.renderAlpha) {
+    const b = k.body,
+      back = b.isStatic ? 0 : 1 - alpha;
+    return {
+      x: b.position.x - b.velocity.x * back,
+      y: b.position.y - b.velocity.y * back,
+      a: b.angle - b.angularVelocity * back,
+    };
+  }
   clearSmoothing() {
     for (const s of this.smoothing) s.x = s.y = s.a = 0;
   }
@@ -1566,11 +1187,14 @@ class Race extends Phaser.Scene {
     }
     // Where each kart is drawn right now, so the correction below can be
     // blended in over a few frames instead of popping.
-    const drawn = this.sim.karts.map((k, i) => ({
-      x: k.body.position.x + this.smoothing[i].x,
-      y: k.body.position.y + this.smoothing[i].y,
-      a: k.body.angle + this.smoothing[i].a,
-    }));
+    const drawn = this.sim.karts.map((k, i) => {
+      const p = this.pose(k);
+      return {
+        x: p.x + this.smoothing[i].x,
+        y: p.y + this.smoothing[i].y,
+        a: p.a + this.smoothing[i].a,
+      };
+    });
     this.sim.time = state.time;
     this.countdown = state.countdown;
     for (const remote of state.karts) {
@@ -1620,10 +1244,11 @@ class Race extends Phaser.Scene {
         this.stepOnline(entry.input);
     this.sim.karts.forEach((k, i) => {
       const s = this.smoothing[i],
-        d = drawn[i];
-      s.x = d.x - k.body.position.x;
-      s.y = d.y - k.body.position.y;
-      s.a = Phaser.Math.Angle.Wrap(d.a - k.body.angle);
+        d = drawn[i],
+        p = this.pose(k);
+      s.x = d.x - p.x;
+      s.y = d.y - p.y;
+      s.a = Phaser.Math.Angle.Wrap(d.a - p.a);
       // Resets and big desyncs teleport rather than slide across the map.
       if (Math.hypot(s.x, s.y) > 120) s.x = s.y = s.a = 0;
     });
@@ -1712,9 +1337,9 @@ class Race extends Phaser.Scene {
   /** Boost flames from the exhausts and sparks off the rear tyres. */
   drawKartFx(k: Kart) {
     const g = this.fx[this.track.layer[k.segment] === LAYER.over ? 1 : 0];
-    const { x, y } = this.sprites[k.id];
-    const fx = Math.cos(k.body.angle),
-      fy = Math.sin(k.body.angle);
+    const { x, y, rotation } = this.sprites[k.id];
+    const fx = Math.cos(rotation),
+      fy = Math.sin(rotation);
     const at = (along: number, across: number) => ({
       x: x + fx * along - fy * across,
       y: y + fy * along + fx * across,
@@ -1939,17 +1564,22 @@ class Race extends Phaser.Scene {
     // Server corrections are drawn as an offset that fades out, so karts
     // glide to their corrected spot with no added steering lag.
     const fade = Math.exp(-Math.min(delta, 100) / SMOOTHING_MS);
+    this.renderAlpha = Phaser.Math.Clamp(this.accumulator / (1000 / 60), 0, 1);
+    const drawnAt: { x: number; y: number; a: number }[] = [];
     for (const k of this.sim.karts) {
       const s = this.sprites[k.id],
-        smooth = this.smoothing[k.id];
+        smooth = this.smoothing[k.id],
+        pose = this.pose(k);
       smooth.x *= fade;
       smooth.y *= fade;
       smooth.a *= fade;
-      s.setPosition(
-        Math.round(k.body.position.x + smooth.x),
-        Math.round(k.body.position.y + smooth.y),
-      )
-        .setRotation(k.body.angle + smooth.a)
+      const at = (drawnAt[k.id] = {
+        x: pose.x + smooth.x,
+        y: pose.y + smooth.y,
+        a: pose.a + smooth.a,
+      });
+      s.setPosition(Math.round(at.x), Math.round(at.y))
+        .setRotation(at.a)
         // Karts on the bridge are drawn above its deck; the rest pass below.
         .setDepth(this.track.layer[k.segment] === LAYER.over ? 8 : 5)
         // Karts being reset are ghosted.
@@ -1958,8 +1588,9 @@ class Race extends Phaser.Scene {
       // The menu background gets speed lines and boost flames too.
       const showFx = this.state === "race" || attracting;
       if (showFx && speed > 2.8 && !k.resetRemaining) {
-        const fx = Math.cos(k.body.angle),
-          fy = Math.sin(k.body.angle);
+        // Drawn from where the kart is drawn, so they stay attached to it.
+        const fx = Math.cos(at.a),
+          fy = Math.sin(at.a);
         const length = Math.min(16, (speed - 2.8) * 5);
         for (const side of [-1, 1]) {
           for (let segment = 0; segment < 3; segment++) {
@@ -1973,12 +1604,12 @@ class Race extends Phaser.Scene {
             );
             this.trails.beginPath();
             this.trails.moveTo(
-              Math.round(k.body.position.x - fx * start - fy * side * 6),
-              Math.round(k.body.position.y - fy * start + fx * side * 6),
+              Math.round(at.x - fx * start - fy * side * 6),
+              Math.round(at.y - fy * start + fx * side * 6),
             );
             this.trails.lineTo(
-              Math.round(k.body.position.x - fx * end - fy * side * 6),
-              Math.round(k.body.position.y - fy * end + fx * side * 6),
+              Math.round(at.x - fx * end - fy * side * 6),
+              Math.round(at.y - fy * end + fx * side * 6),
             );
             this.trails.strokePath();
           }
@@ -2052,13 +1683,14 @@ class Race extends Phaser.Scene {
         : (this.roomState?.members.find((m) => m.kart === this.watching)
             ?.name ?? "RACER"),
     );
-    const vb = view.body;
-    const drawnX = vb.position.x + this.smoothing[view.id].x,
-      drawnY = vb.position.y + this.smoothing[view.id].y;
+    const vb = view.body,
+      drawn = drawnAt[view.id];
+    const drawnX = drawn.x,
+      drawnY = drawn.y;
     // Kart-up view (a setting, V): the camera turns with the kart, so the kart always points
     // up the screen and left / right always mean what they look like.
     const turned = this.kartUp && (racingNow || this.state === "countdown");
-    const heading = vb.angle + this.smoothing[view.id].a;
+    const heading = drawn.a;
     const tx = turned
         ? // The kart sits below the middle, with more road in view ahead.
           drawnX + Math.cos(heading) * cam.height * 0.2 - cam.width / 2
@@ -2090,9 +1722,22 @@ class Race extends Phaser.Scene {
       Phaser.Math.Angle.Wrap(facing - this.camTurn) *
       (blend === 1 ? 1 : 1 - Math.exp(-Math.min(delta, 100) / 110));
     cam.setRotation(this.camTurn);
+    // The camera eases along unrounded. Something else moved it (a cut, or
+    // the map edge holding it): carry on from there.
+    const cf = this.camFloat;
+    if (Math.abs(cf.x - cam.scrollX) > 2 || Math.abs(cf.y - cam.scrollY) > 2) {
+      cf.x = cam.scrollX;
+      cf.y = cam.scrollY;
+    }
+    cf.x = Phaser.Math.Linear(cf.x, tx, blend);
+    cf.y = Phaser.Math.Linear(cf.y, ty, blend);
+    // Snapped to whole pixels from the kart's own drawn pixel, so the kart
+    // keeps a steady spot on screen and the scenery takes the rounding.
+    // (Rounding the camera on its own put the kart ±1 px out each frame.)
+    const sprite = this.sprites[view.id];
     cam.setScroll(
-      Math.round(Phaser.Math.Linear(cam.scrollX, tx, blend)),
-      Math.round(Phaser.Math.Linear(cam.scrollY, ty, blend)),
+      sprite.x - Math.round(drawnX - cf.x),
+      sprite.y - Math.round(drawnY - cf.y),
     );
     // Name tags (online): HTML over the canvas, placed after the camera
     // has moved so they stay glued to their karts.

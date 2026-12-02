@@ -1,5 +1,6 @@
 import Matter from "matter-js";
 import { angleDiff, defaultTrack, PAD, type Track } from "./track";
+import { drive, freshBot, type Skill } from "./bots";
 /**
  * Boosts. Driving over a pad gives `pad` seconds of boost. Holding a slide
  * (Space + steering one way, at speed, on the road) charges a drift boost:
@@ -129,6 +130,8 @@ export class Kart {
    * road where the track crosses itself. */
   segment = 0;
   near = { distance: 0, index: 0, progress: 0, point: { x: 0, y: 0 } };
+  /** A computer kart's plans (see src/bots.ts). */
+  bot = freshBot();
   lapTimes: number[] = [];
   lapStartedAt = 0;
   constructor(
@@ -152,6 +155,8 @@ export class Simulation {
   karts: Kart[] = [];
   time = 0;
   gateCount = 24;
+  /** How hard the computer karts try (see SKILLS in src/bots.ts). */
+  botSkill: Skill = "normal";
   constructor(
     public count = 8,
     public humans = new Set([0]),
@@ -250,29 +255,9 @@ export class Simulation {
     Matter.Body.setAngularVelocity(k.body, 0);
     k.stuck = 0;
   }
+  /** A computer kart's input for this step (see src/bots.ts). */
   bot(k: Kart): Input {
-    const { atDistance } = this.track;
-    const b = k.body,
-      n = k.near,
-      speed = Math.hypot(b.velocity.x, b.velocity.y);
-    const look = atDistance(n.progress + 40 + speed * 13),
-      far = atDistance(n.progress + 130);
-    const desired = Math.atan2(look.y - b.position.y, look.x - b.position.x);
-    const bend = Math.abs(
-      angleDiff(Math.atan2(far.y - look.y, far.x - look.x), desired),
-    );
-    const err = angleDiff(desired, b.angle);
-    // A boosted bot rides the boost out instead of braking against it.
-    const target =
-      tuning.topSpeed * 0.86 -
-      bend * 1.6 -
-      (k.id % 3) * 0.1 +
-      (k.boost > 0 ? 1.5 : 0);
-    return {
-      throttle: speed > target ? -0.25 : 1,
-      steer: Math.max(-1, Math.min(1, err * 2.1)),
-      drift: false,
-    };
+    return drive(this, k);
   }
   draftStrength(k: Kart) {
     if (k.resetRemaining || k.respawnGrace || k.finish || k.body.speed < 1.5)
