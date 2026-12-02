@@ -8,8 +8,7 @@ import { createHash } from "node:crypto";
 import { Resolver } from "node:dns/promises";
 import { get as httpsGet } from "node:https";
 import { setTimeout as delay } from "node:timers/promises";
-// One launcher for Mac and Windows: Start-Multiplayer.command and
-// Start-Multiplayer.cmd (or `npm start`) only find Node and run this script.
+// Online hosting for Mac and Windows: `npm start` runs this script.
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 process.chdir(root);
 if (Number(process.versions.node.split(".")[0]) < 22)
@@ -72,7 +71,7 @@ if (existsSync("package.json") && existsSync("node_modules") && existsSync("src"
 }
 if (!existsSync("server-dist/server.mjs") || !existsSync("dist/index.html"))
   throw Error(
-    "Game files are missing. Use the whole Slipstream folder and try again.",
+    "Game is not built. Run npm start from the project folder.",
   );
 let cloudflared = process.env.CLOUDFLARED_PATH || "cloudflared";
 if (
@@ -200,7 +199,7 @@ server.stdout.on("data", (chunk) => {
       if (reachable) break;
       if (Date.now() >= deadline)
         throw Error(
-          "The public game address did not become reachable. Restart the launcher to get a fresh link.",
+          "The public game address did not become reachable. Run npm start again for a fresh link.",
         );
       await delay(1000);
     }
@@ -211,7 +210,7 @@ server.stdout.on("data", (chunk) => {
       address.replace("https:", "wss:") + "/race",
     );
     console.log(
-      `\nOPEN THIS LINK TO CREATE YOUR ROOM:\n${url}\n\nChoose RACE WITH FRIENDS, then CREATE A ROOM and COPY INVITE LINK to invite your friends.\nKeep this window open and your computer awake during races.\nThe server link changes when this launcher restarts. Old invites then stop working.\nCtrl+C stops hosting.\n`,
+      `\nOPEN THIS LINK TO CREATE YOUR ROOM:\n${url}\n\nChoose RACE WITH FRIENDS, then CREATE A ROOM and COPY INVITE LINK to invite your friends.\nKeep this terminal running and your computer awake during races.\nThe server link changes each time npm start is run. Old invites then stop working.\nCtrl+C stops hosting.\n`,
     );
     if (process.argv.includes("--open")) {
       const browser =
@@ -249,7 +248,7 @@ server.stdout.on("data", (chunk) => {
   tunnel.on("exit", () => {
     if (!closing) {
       console.error(
-        "The internet tunnel stopped. Restart the launcher to get a new link.",
+        "The internet tunnel stopped. Run npm start again for a new link.",
       );
       stop();
       process.exitCode = 1;
