@@ -147,26 +147,23 @@ const MAX_REPLAY_STEPS = 20;
 const SMOOTHING_MS = 150;
 /**
  * The moving background behind the menus and the online lobby: computer
- * karts lap a circuit while the camera glides along with them. In the garage
- * (and before joining a room) it fades over to the next circuit every `stay`
- * seconds; in a room it stays on the host's circuit. It is kept cheap: fewer
+ * karts lap a circuit while the camera drifts slowly across it in a straight
+ * line, a different one each time (see planPath()). Every `stay` seconds it
+ * fades to a new drift: on the next circuit in the garage (and before
+ * joining a room), or on the host's circuit in a room. It is kept cheap: fewer
  * karts than a race, no skid marks and no HUD updates.
  */
 const ATTRACT = {
   karts: 6,
   /** Seconds on each circuit before fading to the next. */
   stay: 28,
-  /** Seconds before the camera looks for another kart nearby to follow. */
-  switchKart: 9,
   /** Fade out and fade in, ms each. */
   fade: 700,
-  /** How slowly the camera catches up, in ms. */
-  ease: 450,
-  /** The kart is framed this share of the screen back from the middle, so
-   * it is not hidden behind the menu and the road ahead fills the screen. */
-  aside: 0.3,
-  /** A kart further away than this is never picked: no sweeps across the map. */
-  reach: 700,
+  /** Camera drift, px per second (karts do ~470). It never turns. */
+  pan: 55,
+  /** Random drifts tried for each new view; the ones that keep the most
+   * road in view win. */
+  tries: 60,
   /** Fade colour: the menus' dark green. */
   colour: [18, 45, 41] as const,
 };
@@ -255,11 +252,9 @@ class Race extends Phaser.Scene {
   deck?: Phaser.GameObjects.Image;
   /** The menu background's simulation (see ATTRACT), once one is made. */
   attractSim?: Simulation;
-  /** The background kart the camera follows, and since when (sim time). */
-  followKart = 0;
-  followSince = 0;
-  /** The background camera: smoothed kart velocity and unrounded scroll. */
-  attractCam = { vx: 0, vy: 0, x: 0, y: 0 };
+  /** The background camera's straight drift: start of the view's centre,
+   * velocity (px/s) and seconds since it began. */
+  attractCam = { x: 0, y: 0, vx: 0, vy: 0, t: 0 };
   /** The circuit a menu background is fading over to. */
   fadeTarget?: { track: Track; easy: boolean };
   /** The fade out has finished: swap circuits on the next frame. */
@@ -353,7 +348,7 @@ class Race extends Phaser.Scene {
     this.sim?.destroy();
     if (this.attracting) {
       this.sim = this.attractSimulation();
-      this.followAttract(0, true);
+      this.planPath();
     } else {
       this.sim = this.soloSim();
       const grid = track.gridPosition(0);
@@ -437,7 +432,9 @@ class Race extends Phaser.Scene {
       this.swapReady = false;
       const target = this.fadeTarget;
       this.fadeTarget = undefined;
-      if (target) this.setTrack(target.track, true, target.easy);
+      if (target && (target.track !== this.track || target.easy !== this.easy))
+        this.setTrack(target.track, true, target.easy);
+      else this.planPath();
       this.cameras.main.fadeIn(ATTRACT.fade, ...ATTRACT.colour);
     }
     // Back from a race or the podium: start the background afresh.
@@ -447,7 +444,7 @@ class Race extends Phaser.Scene {
       this.sprites.forEach((s, i) => s.setVisible(i < this.sim.karts.length));
       this.marks.clear();
       this.fitCamera();
-      this.followAttract(0, true);
+      this.planPath();
     }
     this.accumulator += Math.min(delta, 100);
     const idle = { throttle: 0, steer: 0, drift: false };
@@ -455,75 +452,97 @@ class Race extends Phaser.Scene {
       this.sim.step(idle);
       this.accumulator -= 1000 / 60;
     }
-    if (this.touring && trackIds.length > 1 && this.sim.time > ATTRACT.stay) {
+    const c = this.attractCam;
+    c.t += Math.min(delta, 100) / 1000;
+    if (c.t > ATTRACT.stay && !this.fadeTarget) {
+      // Time for a new view: the next circuit, or a new drift over this one.
       const next =
         trackIds[(trackIds.indexOf(this.track.id) + 1) % trackIds.length];
-      this.showTrack(tracks[next], false);
-    }
-    this.followAttract(delta);
-  }
-  /** The background camera glides along just ahead of one kart. Every so
-   * often it moves on to another kart already close by. */
-  followAttract(delta: number, snap = false) {
-    const cam = this.cameras.main,
-      karts = this.sim.karts,
-      c = this.attractCam;
-    if (snap) {
-      this.followKart = 0;
-      this.followSince = this.sim.time;
-    } else if (this.sim.time - this.followSince > ATTRACT.switchKart) {
-      this.followSince = this.sim.time;
-      const mid = { x: c.x + cam.width / 2, y: c.y + cam.height / 2 };
-      let best = -1,
-        nearest = ATTRACT.reach;
-      for (const k of karts) {
-        if (k.id === this.followKart || k.resetRemaining) continue;
-        const d = Math.hypot(
-          k.body.position.x - mid.x,
-          k.body.position.y - mid.y,
-        );
-        if (d < nearest) [best, nearest] = [k.id, d];
-      }
-      if (best >= 0) this.followKart = best;
-    }
-    const k = karts[this.followKart] ?? karts[0];
-    if (!k) return;
-    const dt = Math.min(delta, 100),
-      v = k.body.velocity;
-    const steady = snap ? 1 : 1 - Math.exp(-dt / 350),
-      blend = snap ? 1 : 1 - Math.exp(-dt / ATTRACT.ease);
-    c.vx += (v.x - c.vx) * steady;
-    c.vy += (v.y - c.vy) * steady;
-    // Aim ahead by as much as the easing lags behind, plus the framing.
-    const { WORLD } = this.track,
-      lag = snap ? 0 : (ATTRACT.ease * 60) / 1000,
-      speed = Math.hypot(c.vx, c.vy) || 1,
-      aside = (Math.min(1, speed / 3) * ATTRACT.aside) / speed;
-    const tx = Phaser.Math.Clamp(
-        k.body.position.x + c.vx * (lag + aside * cam.width) - cam.width / 2,
-        0,
-        Math.max(0, WORLD.width - cam.width),
-      ),
-      ty = Phaser.Math.Clamp(
-        k.body.position.y + c.vy * (lag + aside * cam.height) - cam.height / 2,
-        0,
-        Math.max(0, WORLD.height - cam.height),
+      this.fadeTo(
+        this.touring
+          ? { track: tracks[next], easy: false }
+          : { track: this.track, easy: this.easy },
       );
-    // Kept unrounded so a slow glide is smooth; drawn on whole pixels.
-    c.x += (tx - c.x) * blend;
-    c.y += (ty - c.y) * blend;
+    }
+    this.placeAttractCamera();
+  }
+  /** Picks the background camera's next drift: a random straight line,
+   * any direction, that keeps the whole view on the map and the road in
+   * view most of the way. Of the random lines tried, the one with the most
+   * road in view wins (ties broken at random). */
+  planPath() {
+    const cam = this.cameras.main,
+      c = this.attractCam,
+      { WORLD, nearest } = this.track;
+    // Room for the view's centre; a map smaller than the view stays centred.
+    const span = (size: number, view: number) =>
+      size > view ? [view / 2, size - view / 2] : [size / 2, size / 2];
+    const [minX, maxX] = span(WORLD.width, cam.width),
+      [minY, maxY] = span(WORLD.height, cam.height);
+    // Long enough to keep going through the fade out.
+    const seconds = ATTRACT.stay + 2,
+      near = Math.min(cam.width, cam.height) * 0.4,
+      samples = 10;
+    let best = { x: (minX + maxX) / 2, y: (minY + maxY) / 2, vx: 0, vy: 0 },
+      bestScore = -1;
+    // A smaller map may not fit a full-length drift: try shorter ones.
+    for (const share of [1, 0.6, 0.3]) {
+      const speed = ATTRACT.pan * share;
+      for (let i = 0; i < ATTRACT.tries; i++) {
+        const angle = Math.random() * Math.PI * 2,
+          vx = Math.cos(angle) * speed,
+          vy = Math.sin(angle) * speed,
+          dx = vx * seconds,
+          dy = vy * seconds;
+        // Where the drift can start so that it also ends on the map.
+        const x0 = Math.max(minX, minX - dx),
+          x1 = Math.min(maxX, maxX - dx),
+          y0 = Math.max(minY, minY - dy),
+          y1 = Math.min(maxY, maxY - dy);
+        if (x0 > x1 + 0.5 || y0 > y1 + 0.5) continue;
+        const x = x0 + Math.random() * Math.max(0, x1 - x0),
+          y = y0 + Math.random() * Math.max(0, y1 - y0);
+        let score = Math.random() * 0.9;
+        for (let j = 0; j <= samples; j++) {
+          const f = j / samples;
+          if (nearest({ x: x + dx * f, y: y + dy * f }).distance < near)
+            score++;
+        }
+        if (score > bestScore) {
+          bestScore = score;
+          best = { x, y, vx, vy };
+        }
+      }
+      if (bestScore >= 0) break;
+    }
+    Object.assign(c, best, { t: 0 });
+    this.placeAttractCamera();
+  }
+  /** Puts the camera on its straight drift: no turns, no easing. */
+  placeAttractCamera() {
+    const cam = this.cameras.main,
+      c = this.attractCam,
+      t = Math.min(c.t, ATTRACT.stay + 2);
     this.camTurn = 0;
     this.turned = false;
     cam.setRotation(0);
-    cam.setScroll(Math.round(c.x), Math.round(c.y));
+    // Unrounded positions are worked out from the start; drawn on whole pixels.
+    cam.setScroll(
+      Math.round(c.x + c.vx * t - cam.width / 2),
+      Math.round(c.y + c.vy * t - cam.height / 2),
+    );
   }
   /** Changes the menu background's circuit behind a fade, not a cut. */
   showTrack(track: Track, easy: boolean) {
     const shown = this.fadeTarget ?? { track: this.track, easy: this.easy };
     if (track === shown.track && easy === shown.easy) return;
-    const fading = !!this.fadeTarget;
-    this.fadeTarget = { track, easy };
-    if (fading) return;
+    if (this.fadeTarget) this.fadeTarget = { track, easy };
+    else this.fadeTo({ track, easy });
+  }
+  /** Fades out, then (in runAttract) brings up the target: another
+   * circuit, or a new drift over the same one. */
+  fadeTo(target: { track: Track; easy: boolean }) {
+    this.fadeTarget = target;
     // The swap waits for the next frame: starting the fade in from inside
     // this callback would be cancelled as the fade out completes.
     this.cameras.main.fadeOut(
