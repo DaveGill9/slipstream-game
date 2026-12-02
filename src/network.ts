@@ -122,7 +122,7 @@ export function inviteLink(page: string, endpoint: string, room: string) {
     server = new URL(endpoint);
   if (localOnly(url) || localOnly(server))
     throw Error(
-      "This is a local-only address. Open the game from the public link the launcher printed, then copy the invite.",
+      "This is a local-only address. Open the game from the public link npm start printed, then copy the invite.",
     );
   url.search = "";
   url.hash = "";

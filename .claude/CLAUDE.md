@@ -4,16 +4,15 @@ Overhead kart-racing game (Phaser + TypeScript, Matter.js physics) played online
 
 ## Run it
 
-- **Online (normal use):** double-click `Start-Multiplayer.cmd` (Windows) or `Start-Multiplayer.command` (Mac), or run `npm start`. Both launchers only find Node and run `scripts/start-online.mjs --open`, which does everything else (keep launcher logic there, not in the wrappers). First run does `npm ci` + build. Every later run rebuilds automatically if anything in `src/`, `server/`, `assets/`, `index.html` or `package.json` is newer than the last build. It starts the game server (picks the next free port if 8080 is busy) and opens a free Cloudflare quick tunnel. It prints a `https://….trycloudflare.com` link that serves both the game page and the `/race` WebSocket. The link changes on every restart.
+- **Online (normal use):** `npm start` in a terminal (the owner uses the IDE terminal; there are no double-click launchers). It runs `scripts/start-online.mjs --open`. First run does `npm ci` + build. Every later run rebuilds automatically if anything in `src/`, `server/`, `assets/`, `index.html` or `package.json` is newer than the last build. It starts the game server (picks the next free port if 8080 is busy) and opens a free Cloudflare quick tunnel. It prints a `https://….trycloudflare.com` link that serves both the game page and the `/race` WebSocket. The link changes on every restart.
 - **Dev:** `npm run dev` (solo, Vite). `npm run build` then `npm run multiplayer` for a local server on :8080.
 - **Checks:** `npm run check` (tests + type-check + build). Node 24 is installed on this PC; the project needs 22.12+.
 
 ## Repo layout
 
-- Root holds only what tools need there (`package.json`, `index.html` for Vite, `tsconfig.json`, `README.md`) plus the two double-click launchers, `Start-Multiplayer.cmd` (Windows) and `Start-Multiplayer.command` (Mac).
-- `docs/MULTIPLAYER.md`: hosting and playing online. The CI artifact in `.github/workflows/check.yml` ships `docs/MULTIPLAYER.md`.
-- Agent config lives only in `.claude/`: this file (Claude Code loads it from here) and `launch.json` (preview servers). The old Codex Sites hosting, LAN static server and original design brief were removed in Dec 2026; they are in git history.
-- `scripts/`: the launcher and the server bundling step. `server/static.mjs` serves `dist/` for the game server. Tests sit next to the code as `src/*.test.mjs`.
+- Root holds only what tools need there: `package.json`, `index.html` (Vite), `tsconfig.json` and `README.md`. All user docs (hosting, racing, development, track editing) live in `README.md`; there is no `docs/` folder.
+- Agent config lives only in `.claude/`: this file (Claude Code loads it from here) and `launch.json` (preview servers). The old Codex Sites hosting, LAN static server, original design brief, `docs/` and the Start-Multiplayer launchers were removed in Dec 2026; they are in git history.
+- `scripts/`: `start-online.mjs` (what `npm start` runs) and the server bundling step. `server/static.mjs` serves `dist/` for the game server. Tests sit next to the code as `src/*.test.mjs`.
 
 ## Code
 
