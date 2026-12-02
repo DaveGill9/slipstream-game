@@ -12,6 +12,7 @@ import { Menu } from "./menu";
 import { Hud } from "./hud";
 import { paintTrack, paintDeck, deckSize, chevron, CHEVRONS } from "./art";
 import { SKILLS, type Skill } from "./bots";
+import { SmoothPixels, smooth } from "./smoothPixels";
 const defaultHandling = { ...tuning };
 const audio = new GameAudio();
 const menu = new Menu();
@@ -40,7 +41,8 @@ import {
   tuning,
   LAPS,
   MAX_KARTS,
-  EASY,
+  INTRO,
+  COUNTDOWN,
   driftLevel,
   type Input,
   type Kart,
@@ -138,6 +140,9 @@ const ATTRACT = {
   /** Fade colour: the menus' dark green. */
   colour: [18, 45, 41] as const,
 };
+/** How far out the pre-race flyover starts (camera zoom), and how far
+ * along the track from the grid it begins. */
+const FLYOVER = { zoom: 0.5, reach: 1000 };
 // Every screen shows the same height of track, so nobody gets a closer or
 // wider view than anyone else. The old whole-number zoom jumped between
 // steps: a window just under 1440 px tall saw 20% more track than one just
@@ -145,6 +150,11 @@ const ATTRACT = {
 // a little more to the sides, as in most games.
 const VIEW_HEIGHT = 432;
 const pixelScale = () => Math.max(0.5, innerHeight / VIEW_HEIGHT);
+/** The game is drawn at the screen's full resolution (device pixels), and
+ * the camera zooms in so every screen still shows VIEW_HEIGHT of track.
+ * Drawing small and stretching the canvas instead made a turned camera
+ * step every edge (see src/smoothPixels.ts). */
+const viewZoom = () => pixelScale() * devicePixelRatio;
 // HTML menus grow with the window too, so they are not tiny on 4K screens.
 const menuScale = () => Math.min(2.5, Math.max(1, innerHeight / 1100));
 class Race extends Phaser.Scene {
@@ -152,7 +162,8 @@ class Race extends Phaser.Scene {
   sprites: Phaser.GameObjects.Image[] = [];
   marks!: Phaser.GameObjects.RenderTexture;
   effects!: Phaser.GameObjects.Graphics;
-  debug?: Phaser.GameObjects.Container;
+  /** The F2 engineering panel (solo), HTML over the canvas. */
+  debug?: HTMLElement;
   keys!: Record<string, Phaser.Input.Keyboard.Key>;
   state: "garage" | "countdown" | "race" | "pause" | "results" | "lobby" =
     "garage";
@@ -231,6 +242,17 @@ class Race extends Phaser.Scene {
   renderAlpha = 1;
   /** The race camera's unrounded scroll (see update()). */
   camFloat = { x: 0, y: 0 };
+  /** The pre-race flyover: the race it is for and where it starts. */
+  flyover?: { sim: Simulation; from: { x: number; y: number } };
+  /** Space or Enter was pressed to skip the flyover. */
+  skipFlyover = false;
+  /** Online the countdown cannot be cut short: a skipped flyover just
+   * shows the kart for the rest of it. */
+  skippedFlyover?: Simulation;
+  /** The camera was flying over the track last frame. */
+  flying = false;
+  /** Camera zoom for the playing view (see viewZoom). */
+  baseZoom = viewZoom();
   /** The circuit a menu background is fading over to. */
   fadeTarget?: { track: Track; easy: boolean };
   /** The fade out has finished: swap circuits on the next frame. */
@@ -252,6 +274,7 @@ class Race extends Phaser.Scene {
       this.add.graphics().setDepth(4.5),
       this.add.graphics().setDepth(7.5),
     ];
+    this.cameras.main.setZoom(this.baseZoom);
     this.makeKarts();
     // The garage opens on the chosen circuit, without easy mode's rails.
     this.setTrack(this.soloTrack, true, false);
@@ -261,7 +284,7 @@ class Race extends Phaser.Scene {
         .setDepth(5)
         .setVisible(id < this.sim.karts.length),
     );
-    this.cameras.main.setRoundPixels(true);
+    for (const sprite of this.sprites) this.sharpen(sprite);
     this.keys = this.input.keyboard!.addKeys(
       "W,A,S,D,UP,DOWN,LEFT,RIGHT,SPACE,R,ESC,ENTER,F2,M,V",
     ) as typeof this.keys;
@@ -272,6 +295,8 @@ class Race extends Phaser.Scene {
       if (event.code === "KeyA" || event.code === "ArrowLeft") this.watchStep--;
       if (event.code === "KeyD" || event.code === "ArrowRight")
         this.watchStep++;
+      if (event.code === "Space" || event.code === "Enter")
+        this.skipFlyover = true;
     });
     this.scale.on("resize", () => this.layout());
     this.layout();
@@ -285,15 +310,6 @@ class Race extends Phaser.Scene {
       if (this.state === "race" || this.state === "countdown") this.pause();
     });
   }
-  label(x: number, y: number, text: string, size = 12, color = "#edf0da") {
-    return this.add.text(x, y, text, {
-      fontFamily: "monospace",
-      fontSize: size,
-      color,
-      fontStyle: "bold",
-      lineSpacing: 6,
-    });
-  }
   /** Switches circuit: scenery, skid-mark layer, camera limits and a fresh
    * grid of karts. */
   setTrack(track: Track, force = false, easy = false) {
@@ -304,19 +320,25 @@ class Race extends Phaser.Scene {
     // Easy mode has its own picture of each track (walls at the road edge).
     const key = track.id + (easy ? "-easy" : "");
     if (!this.textures.exists(`track-${key}`)) this.makeTrack();
-    this.trackImage ??= this.add.image(0, 0, "__DEFAULT").setOrigin(0);
+    this.trackImage ??= this.sharpen(
+      this.add.image(0, 0, "__DEFAULT").setOrigin(0),
+    );
     this.trackImage.setTexture(`track-${key}`);
     this.marks?.destroy();
-    this.marks = this.add
-      .renderTexture(0, 0, WORLD.width, WORLD.height)
-      .setOrigin(0)
-      .setDepth(1);
+    this.marks = this.sharpen(
+      this.add
+        .renderTexture(0, 0, WORLD.width, WORLD.height)
+        .setOrigin(0)
+        .setDepth(1),
+    );
     this.deck?.destroy();
     this.deck = undefined;
     if (track.bridge)
-      this.deck = this.add
-        .image(track.bridge.x, track.bridge.y, `deck-${key}`)
-        .setDepth(7);
+      this.deck = this.sharpen(
+        this.add
+          .image(track.bridge.x, track.bridge.y, `deck-${key}`)
+          .setDepth(7),
+      );
     this.fitCamera();
     this.cameras.main.setBackgroundColor(
       track.theme === "street" ? "#8e908a" : "#6e834c",
@@ -455,11 +477,12 @@ class Race extends Phaser.Scene {
     // Room for the view's centre; a map smaller than the view stays centred.
     const span = (size: number, view: number) =>
       size > view ? [view / 2, size - view / 2] : [size / 2, size / 2];
-    const [minX, maxX] = span(WORLD.width, cam.width),
-      [minY, maxY] = span(WORLD.height, cam.height);
+    const { w: viewW, h: viewH } = this.view;
+    const [minX, maxX] = span(WORLD.width, viewW),
+      [minY, maxY] = span(WORLD.height, viewH);
     // Long enough to keep going through the fade out.
     const seconds = ATTRACT.stay + 2,
-      near = Math.min(cam.width, cam.height) * 0.4,
+      near = Math.min(viewW, viewH) * 0.4,
       samples = 10;
     let best = { x: (minX + maxX) / 2, y: (minY + maxY) / 2, vx: 0, vy: 0 },
       bestScore = -1;
@@ -498,16 +521,21 @@ class Race extends Phaser.Scene {
   }
   /** Puts the camera on its straight drift: no turns, no easing. */
   placeAttractCamera() {
+    // Left mid-flyover: back to the normal zoom.
+    if (this.flying) {
+      this.flying = false;
+      this.cameras.main.setZoom(this.baseZoom);
+    }
     const cam = this.cameras.main,
       c = this.attractCam,
       t = Math.min(c.t, ATTRACT.stay + 2);
     this.camTurn = 0;
     this.turned = false;
     cam.setRotation(0);
-    // Unrounded positions are worked out from the start; drawn on whole pixels.
+    // Unrounded: the full-resolution view glides smoothly.
     cam.setScroll(
-      Math.round(c.x + c.vx * t - cam.width / 2),
-      Math.round(c.y + c.vy * t - cam.height / 2),
+      c.x + c.vx * t - cam.width / 2,
+      c.y + c.vy * t - cam.height / 2,
     );
   }
   /** Changes the menu background's circuit behind a fade, not a cut. */
@@ -536,6 +564,64 @@ class Race extends Phaser.Scene {
     this.fadeTarget = undefined;
     this.swapReady = false;
     this.cameras.main.resetFX();
+  }
+  /** How far through the pre-race flyover we are (0 to 1), or null when
+   * it is not on. It is the first INTRO seconds of a race's countdown. */
+  flyoverAt() {
+    if (this.state !== "countdown" && this.state !== "pause") return null;
+    if (this.skippedFlyover === this.sim) return null;
+    const left = this.countdown - (this.online ? 0 : 0.6) - COUNTDOWN;
+    return left > 0 ? Phaser.Math.Clamp(1 - left / INTRO, 0, 1) : null;
+  }
+  /** Places the camera for the flyover: zoomed out over a stretch of track
+   * well away from the grid, it glides in one straight line to the
+   * player's kart, zooms in to the playing view and, with the kart-up view,
+   * turns to it last. Everything eases in and out, and nothing follows a
+   * moving kart, so it stays gentle on the eyes. `end` is where the playing
+   * camera's centre will be and `turn` its rotation. */
+  placeFlyover(at: number, end: { x: number; y: number }, turn: number) {
+    const cam = this.cameras.main;
+    if (this.flyover?.sim !== this.sim) {
+      // Start over a stretch of track about FLYOVER.reach px away, so the
+      // glide crosses the circuit on its way to the grid.
+      const { points, WORLD } = this.track;
+      let from = points[0],
+        miss = Infinity;
+      for (const p of points) {
+        const d = Math.abs(
+          Math.hypot(p.x - end.x, p.y - end.y) - FLYOVER.reach,
+        );
+        if (d < miss) [from, miss] = [p, d];
+      }
+      // Keep the zoomed-out view on the map where it can.
+      const hw = this.view.w / FLYOVER.zoom / 2,
+        hh = this.view.h / FLYOVER.zoom / 2,
+        hold = (v: number, half: number, size: number) =>
+          half * 2 >= size ? size / 2 : Phaser.Math.Clamp(v, half, size - half);
+      this.flyover = {
+        sim: this.sim,
+        from: {
+          x: hold(from.x, hw, WORLD.width),
+          y: hold(from.y, hh, WORLD.height),
+        },
+      };
+    }
+    const ease = (from: number, to: number) => {
+      const t = Phaser.Math.Clamp((at - from) / (to - from), 0, 1);
+      return t * t * t * (t * (t * 6 - 15) + 10);
+    };
+    const glide = ease(0.04, 0.82),
+      zoom = ease(0.5, 1),
+      rotate = ease(0.72, 1),
+      { from } = this.flyover;
+    if (cam.useBounds) cam.removeBounds();
+    cam.setZoom(this.baseZoom * (FLYOVER.zoom + (1 - FLYOVER.zoom) * zoom));
+    this.camTurn = Phaser.Math.Angle.Wrap(turn) * rotate;
+    cam.setRotation(this.camTurn);
+    cam.centerOn(
+      from.x + (end.x - from.x) * glide,
+      from.y + (end.y - from.y) * glide,
+    );
   }
   /** Solo lap records: easy mode keeps its own. */
   get recordId() {
@@ -616,10 +702,23 @@ class Race extends Phaser.Scene {
       g.destroy();
     }
   }
-  /** Redraws the canvas panels for a new window size. The race HUD is HTML
-   * (src/hud.ts) and sizes itself. */
+  /** Pixel art drawn through SmoothPixels: sharp at any zoom or angle. */
+  sharpen<
+    T extends Phaser.GameObjects.Image | Phaser.GameObjects.RenderTexture,
+  >(object: T) {
+    if (smooth(this.game)) object.setPipeline("SmoothPixels");
+    return object;
+  }
+  /** Playing-view size of the world on screen, in world px. */
+  get view() {
+    const cam = this.cameras.main;
+    return { w: cam.width / this.baseZoom, h: cam.height / this.baseZoom };
+  }
+  /** A new window size: the camera keeps showing VIEW_HEIGHT of track. The
+   * race HUD and menus are HTML and size themselves. */
   layout() {
-    if (this.debugOn) this.showDebug();
+    this.baseZoom = viewZoom();
+    if (!this.flying) this.cameras.main.setZoom(this.baseZoom);
   }
   openMenu(title: string, subtitle: string, screen: Race["menuScreen"]) {
     this.menuScreen = screen;
@@ -743,7 +842,9 @@ class Race extends Phaser.Scene {
     this.recordedLaps = 0;
     this.lapNotice = "";
     this.lapNoticeUntil = 0;
-    this.countdown = (this.easy ? EASY.countdown : 3) + 0.6;
+    // The track flyover, the countdown, and a moment of "GO!".
+    this.countdown = INTRO + COUNTDOWN + 0.6;
+    this.skipFlyover = false;
     const p = this.sim.karts[0].body.position;
     this.cameras.main.centerOn(p.x, p.y);
     this.accumulator = 0;
@@ -1091,7 +1192,7 @@ class Race extends Phaser.Scene {
   openOnline() {
     Object.assign(tuning, defaultHandling);
     this.debugOn = false;
-    this.debug?.destroy();
+    this.debug?.remove();
     this.closeMenus();
     this.state = "lobby";
     this.networkRaceId = -1;
@@ -1182,6 +1283,7 @@ class Race extends Phaser.Scene {
       this.cameras.main.centerOn(p.x, p.y);
       this.state = "countdown";
       this.fitCamera();
+      this.skipFlyover = false;
       this.inputLog = [];
       this.clearSmoothing();
     }
@@ -1264,16 +1366,9 @@ class Race extends Phaser.Scene {
       this.state = state.phase === "countdown" ? "countdown" : "race";
   }
   showDebug() {
-    this.debug?.destroy();
+    this.debug?.remove();
+    this.debug = undefined;
     if (!this.debugOn) return;
-    const p = this.add.container(12, 130).setScrollFactor(0).setDepth(60);
-    this.debug = p;
-    const g = this.add
-      .graphics()
-      .fillStyle(0x162c28, 0.96)
-      .fillRect(0, 0, 285, 260);
-    p.add(g);
-    p.add(this.label(10, 10, "ENGINEERING  /  CLICK − OR +", 11, "#f0d278"));
     const steps = {
       acceleration: 0.00005,
       topSpeed: 0.25,
@@ -1285,31 +1380,32 @@ class Race extends Phaser.Scene {
       bounce: 0.05,
       angularDamping: 0.05,
     };
-    Object.entries(tuning).forEach(([key, value], i) => {
-      p.add(
-        this.label(
-          10,
-          35 + i * 23,
-          `${key.padEnd(15)} ${value.toFixed(value < 0.01 ? 5 : 3)}`,
-          10,
-        ),
-      );
-      for (const [x, sign] of [
-        [241, -1],
-        [265, 1],
-      ]) {
-        const t = this.label(x, 32 + i * 23, sign < 0 ? "−" : "+", 16)
-          .setScrollFactor(0)
-          .setInteractive({ useHandCursor: true });
-        t.on("pointerdown", () => {
+    const panel = document.createElement("div"),
+      title = document.createElement("h4");
+    panel.className = "tuning";
+    title.textContent = "ENGINEERING  /  CLICK − OR +";
+    panel.append(title);
+    for (const [key, value] of Object.entries(tuning)) {
+      const row = document.createElement("div"),
+        name = document.createElement("span");
+      name.textContent = `${key.padEnd(15)} ${value.toFixed(value < 0.01 ? 5 : 3)}`;
+      row.append(name);
+      for (const sign of [-1, 1]) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.textContent = sign < 0 ? "−" : "+";
+        button.addEventListener("click", () => {
           const k = key as keyof typeof tuning;
           this.tunedSession = true;
           tuning[k] = Math.max(0.00001, tuning[k] + sign * steps[k]);
           this.showDebug();
         });
-        p.add(t);
+        row.append(button);
       }
-    });
+      panel.append(row);
+    }
+    document.body.append(panel);
+    this.debug = panel;
   }
   /** A bright chevron sweeps along each pad, pointing the way. */
   drawPads() {
@@ -1317,7 +1413,7 @@ class Race extends Phaser.Scene {
     // Anything within the screen's diagonal may be in view, whichever way
     // the camera is turned.
     const cam = this.cameras.main,
-      reach = Math.hypot(cam.width, cam.height) / 2 + 40;
+      reach = Math.hypot(this.view.w, this.view.h) / 2 + 40;
     const step = Math.floor(this.time.now / 110) % (CHEVRONS.length + 1);
     for (const pad of this.track.pads) {
       if (
@@ -1396,6 +1492,13 @@ class Race extends Phaser.Scene {
   }
   update(_time: number, delta: number) {
     if (!this.sim) return;
+    // Music in the menus only; a cheering crowd over the pre-race flyover.
+    const racingState =
+      this.state === "countdown" ||
+      this.state === "race" ||
+      this.state === "pause";
+    audio.music(!racingState);
+    audio.crowd(racingState && this.flyoverAt() !== null);
     const pressed = (k: string) => Phaser.Input.Keyboard.JustDown(this.keys[k]);
     if (
       pressed("ENTER") &&
@@ -1430,16 +1533,26 @@ class Race extends Phaser.Scene {
     }
     if (this.state === "countdown") {
       if (!this.online) this.countdown -= Math.min(delta, 100) / 1000;
-      const count = this.online
-        ? String(Math.max(1, Math.ceil(this.countdown)))
-        : this.countdown > 0.6
-          ? String(Math.ceil(this.countdown - 0.6))
-          : "GO!";
+      // Space or Enter skips the flyover (solo, straight to the countdown).
+      if (this.skipFlyover && this.flyoverAt() !== null) {
+        if (this.online) this.skippedFlyover = this.sim;
+        else this.countdown = COUNTDOWN + 0.6;
+      }
+      this.skipFlyover = false;
+      // No numbers until the flyover is over.
+      const count =
+        this.flyoverAt() !== null
+          ? ""
+          : this.online
+            ? String(Math.max(1, Math.ceil(this.countdown)))
+            : this.countdown > 0.6
+              ? String(Math.ceil(this.countdown - 0.6))
+              : "GO!";
       this.banner = count;
       if (count !== this.lastCount) {
         this.lastCount = count;
         if (count === "GO!") audio.go();
-        else audio.beep();
+        else if (count) audio.beep();
       }
       if (this.countdown <= 0) {
         this.state = "race";
@@ -1578,7 +1691,8 @@ class Race extends Phaser.Scene {
         y: pose.y + smooth.y,
         a: pose.a + smooth.a,
       });
-      s.setPosition(Math.round(at.x), Math.round(at.y))
+      // Unrounded: SmoothPixels keeps the kart sharp between pixels.
+      s.setPosition(at.x, at.y)
         .setRotation(at.a)
         // Karts on the bridge are drawn above its deck; the rest pass below.
         .setDepth(this.track.layer[k.segment] === LAYER.over ? 8 : 5)
@@ -1647,6 +1761,7 @@ class Race extends Phaser.Scene {
       hud.watch("");
       hud.tags([]);
       hud.mode("off");
+      audio.traffic([]);
       return;
     }
     const cam = this.cameras.main;
@@ -1690,55 +1805,66 @@ class Race extends Phaser.Scene {
     // Kart-up view (a setting, V): the camera turns with the kart, so the kart always points
     // up the screen and left / right always mean what they look like.
     const turned = this.kartUp && (racingNow || this.state === "countdown");
+    const seen = this.view;
     const heading = drawn.a;
     const tx = turned
         ? // The kart sits below the middle, with more road in view ahead.
-          drawnX + Math.cos(heading) * cam.height * 0.2 - cam.width / 2
+          drawnX + Math.cos(heading) * seen.h * 0.2 - cam.width / 2
         : drawnX +
-          Phaser.Math.Clamp(
-            vb.velocity.x * 22,
-            -cam.width * 0.25,
-            cam.width * 0.25,
-          ) -
+          Phaser.Math.Clamp(vb.velocity.x * 22, -seen.w * 0.25, seen.w * 0.25) -
           cam.width / 2,
       ty = turned
-        ? drawnY + Math.sin(heading) * cam.height * 0.2 - cam.height / 2
+        ? drawnY + Math.sin(heading) * seen.h * 0.2 - cam.height / 2
         : drawnY +
-          Phaser.Math.Clamp(
-            vb.velocity.y * 22,
-            -cam.height * 0.25,
-            cam.height * 0.25,
-          ) -
+          Phaser.Math.Clamp(vb.velocity.y * 22, -seen.h * 0.25, seen.h * 0.25) -
           cam.height / 2;
-    // Cut straight to a newly chosen kart instead of panning across the map.
-    const blend =
-      view.id === this.lastView && turned === this.turned
-        ? 1 - Math.exp(-Math.min(delta, 100) / 160)
-        : 1;
-    this.lastView = view.id;
-    this.turned = turned;
-    const facing = turned ? -Math.PI / 2 - heading : 0;
-    this.camTurn +=
-      Phaser.Math.Angle.Wrap(facing - this.camTurn) *
-      (blend === 1 ? 1 : 1 - Math.exp(-Math.min(delta, 100) / 110));
-    cam.setRotation(this.camTurn);
-    // The camera eases along unrounded. Something else moved it (a cut, or
-    // the map edge holding it): carry on from there.
-    const cf = this.camFloat;
-    if (Math.abs(cf.x - cam.scrollX) > 2 || Math.abs(cf.y - cam.scrollY) > 2) {
-      cf.x = cam.scrollX;
-      cf.y = cam.scrollY;
+    const flyover = this.flyoverAt();
+    if (flyover !== null) {
+      this.flying = true;
+      this.placeFlyover(
+        flyover,
+        { x: tx + cam.width / 2, y: ty + cam.height / 2 },
+        turned ? -Math.PI / 2 - heading : 0,
+      );
+      // Hand over to the playing camera without a jump when it ends.
+      this.lastView = view.id;
+      this.turned = turned;
+      this.camFloat.x = cam.scrollX;
+      this.camFloat.y = cam.scrollY;
+    } else {
+      if (this.flying) {
+        this.flying = false;
+        cam.setZoom(this.baseZoom);
+        this.fitCamera();
+      }
+      // Cut straight to a newly chosen kart instead of panning across the map.
+      const blend =
+        view.id === this.lastView && turned === this.turned
+          ? 1 - Math.exp(-Math.min(delta, 100) / 160)
+          : 1;
+      this.lastView = view.id;
+      this.turned = turned;
+      const facing = turned ? -Math.PI / 2 - heading : 0;
+      this.camTurn +=
+        Phaser.Math.Angle.Wrap(facing - this.camTurn) *
+        (blend === 1 ? 1 : 1 - Math.exp(-Math.min(delta, 100) / 110));
+      cam.setRotation(this.camTurn);
+      // The camera eases along unrounded. Something else moved it (a cut, or
+      // the map edge holding it): carry on from there.
+      const cf = this.camFloat;
+      if (
+        Math.abs(cf.x - cam.scrollX) > 2 ||
+        Math.abs(cf.y - cam.scrollY) > 2
+      ) {
+        cf.x = cam.scrollX;
+        cf.y = cam.scrollY;
+      }
+      cf.x = Phaser.Math.Linear(cf.x, tx, blend);
+      cf.y = Phaser.Math.Linear(cf.y, ty, blend);
+      // Unrounded, like the karts: at full resolution there is no pixel
+      // grid to snap to, so both glide and the kart holds still on screen.
+      cam.setScroll(cf.x, cf.y);
     }
-    cf.x = Phaser.Math.Linear(cf.x, tx, blend);
-    cf.y = Phaser.Math.Linear(cf.y, ty, blend);
-    // Snapped to whole pixels from the kart's own drawn pixel, so the kart
-    // keeps a steady spot on screen and the scenery takes the rounding.
-    // (Rounding the camera on its own put the kart ±1 px out each frame.)
-    const sprite = this.sprites[view.id];
-    cam.setScroll(
-      sprite.x - Math.round(drawnX - cf.x),
-      sprite.y - Math.round(drawnY - cf.y),
-    );
     // Name tags (online): HTML over the canvas, placed after the camera
     // has moved so they stay glued to their karts.
     const zoom = this.scale.zoom;
@@ -1746,15 +1872,15 @@ class Race extends Phaser.Scene {
       sin = Math.sin(this.camTurn);
     /** Where a point of the world is on screen, allowing for the turn. */
     const onScreen = (x: number, y: number) => {
-      const dx = x - cam.scrollX - cam.width / 2,
-        dy = y - cam.scrollY - cam.height / 2;
+      const dx = (x - cam.scrollX - cam.width / 2) * cam.zoom,
+        dy = (y - cam.scrollY - cam.height / 2) * cam.zoom;
       return {
         x: cam.width / 2 + dx * cos - dy * sin,
         y: cam.height / 2 + dx * sin + dy * cos,
       };
     };
     hud.tags(
-      this.online
+      this.online && flyover === null
         ? this.sim.karts.flatMap((k) => {
             const member = this.roomState?.members.find((m) => m.kart === k.id);
             const at = onScreen(this.sprites[k.id].x, this.sprites[k.id].y);
@@ -1762,13 +1888,41 @@ class Race extends Phaser.Scene {
               ? [
                   {
                     x: at.x * zoom,
-                    y: (at.y - 15) * zoom,
+                    y: (at.y - 15 * cam.zoom) * zoom,
                     text: member.name + (member.connected ? "" : " (OFFLINE)"),
                     me: k.id === this.playerId,
                   },
                 ]
               : [];
           })
+        : [],
+    );
+    // The other karts' engines, heard from the middle of the screen.
+    const ear = {
+      x: cam.scrollX + cam.width / 2,
+      y: cam.scrollY + cam.height / 2,
+    };
+    audio.traffic(
+      onTrack
+        ? this.sim.karts.flatMap((k) =>
+            k.id === this.playerId || k.finish || k.resetRemaining
+              ? []
+              : [
+                  {
+                    id: k.id,
+                    distance: Math.hypot(
+                      k.body.position.x - ear.x,
+                      k.body.position.y - ear.y,
+                    ),
+                    pan:
+                      (onScreen(k.body.position.x, k.body.position.y).x -
+                        cam.width / 2) /
+                      (cam.width / 2),
+                    speed: k.body.speed / tuning.topSpeed,
+                    throttle: Math.abs(k.input.throttle),
+                  },
+                ],
+          )
         : [],
     );
     let notice = true;
@@ -1779,13 +1933,15 @@ class Race extends Phaser.Scene {
     else notice = false;
     hud.banner(this.banner, notice);
     hud.mode(
-      this.state === "race" ||
-        this.state === "countdown" ||
-        this.state === "pause"
-        ? "race"
-        : this.state === "results" && this.online
-          ? "status"
-          : "off",
+      flyover !== null
+        ? "off"
+        : this.state === "race" ||
+            this.state === "countdown" ||
+            this.state === "pause"
+          ? "race"
+          : this.state === "results" && this.online
+            ? "status"
+            : "off",
     );
     const pos = this.online
       ? (this.roomState?.order.indexOf(this.playerId) ?? 0) + 1
@@ -1856,20 +2012,23 @@ class Race extends Phaser.Scene {
     });
   }
 }
-// Pixel scaling goes through Phaser's own zoom so its pointer
-// mapping matches the enlarged canvas (setting the canvas CSS size directly
-// left mouse clicks landing 2-3x away from where the cursor was).
+// The canvas has one pixel per device pixel; its CSS size goes through
+// Phaser's own zoom (1 / devicePixelRatio) so pointer mapping stays right.
+// Pixel art is kept sharp by SmoothPixels, which needs linear filtering,
+// so pixelArt is off. (Without WebGL Phaser falls back to canvas, smoothed.)
 const game = new Phaser.Game({
-  type: Phaser.CANVAS,
+  type: Phaser.AUTO,
   parent: "game",
   scale: {
     mode: Phaser.Scale.NONE,
-    width: Math.ceil(innerWidth / pixelScale()),
-    height: Math.ceil(innerHeight / pixelScale()),
-    zoom: pixelScale(),
+    width: Math.round(innerWidth * devicePixelRatio),
+    height: Math.round(innerHeight * devicePixelRatio),
+    zoom: 1 / devicePixelRatio,
   },
-  pixelArt: true,
-  roundPixels: true,
+  pixelArt: false,
+  antialias: true,
+  roundPixels: false,
+  pipeline: { SmoothPixels } as unknown as Phaser.Types.Core.PipelineConfig,
   backgroundColor: "#6e834c",
   scene: Race,
   audio: { noAudio: true },
@@ -1878,10 +2037,12 @@ const game = new Phaser.Game({
 if ((import.meta as { env?: { DEV?: boolean } }).env?.DEV)
   Object.assign(window, { slipstream: game });
 function resize() {
-  const s = pixelScale();
-  game.scale.resize(Math.ceil(innerWidth / s), Math.ceil(innerHeight / s));
+  game.scale.resize(
+    Math.round(innerWidth * devicePixelRatio),
+    Math.round(innerHeight * devicePixelRatio),
+  );
   // setZoom refreshes the canvas CSS size and pointer scale for the new size.
-  game.scale.setZoom(s);
+  game.scale.setZoom(1 / devicePixelRatio);
   document.documentElement.style.setProperty("--ui-zoom", String(menuScale()));
 }
 game.canvas.style.outline = "none";

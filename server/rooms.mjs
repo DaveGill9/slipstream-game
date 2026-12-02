@@ -8,7 +8,8 @@ import {
   WIN_POINTS,
   FASTEST_LAP_POINTS,
   SERIES,
-  EASY,
+  INTRO,
+  COUNTDOWN,
 } from "../src/simulation.ts";
 import { tracks, defaultTrack } from "../src/track.ts";
 const idle = () => ({ throttle: 0, steer: 0, drift: false });
@@ -33,7 +34,7 @@ export class Room {
     this.series = 0;
     this.round = 0;
     this.champion = "";
-    // Easy mode: guard rails, slower karts, longer countdown (see EASY).
+    // Easy mode: guard rails and slower karts (see EASY).
     this.easy = false;
   }
   join(name, token, send) {
@@ -145,7 +146,8 @@ export class Room {
       p.absent = 0;
     });
     this.phase = "countdown";
-    this.countdown = this.easy ? EASY.countdown : 3;
+    // The track flyover, then the countdown proper.
+    this.countdown = INTRO + COUNTDOWN;
     this.raceId++;
     this.endAt = Infinity;
     this.results = null;
