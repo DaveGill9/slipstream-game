@@ -22,7 +22,15 @@ test('public invites retain the exact endpoint and room, removing old query data
 });
 
 test('LAN invites can still use a reachable host LAN address', () => {
-  const link = new URL(inviteLink('http://192.168.1.10:8080/', 'ws://192.168.1.10:8080/race', 'C7DE03'));
+  const link = new URL(inviteLink('http://192.168.1.10:8080/', 'ws://192.168.1.10:8081/race', 'C7DE03'));
   assert.equal(link.hostname, '192.168.1.10');
-  assert.equal(link.searchParams.get('server'), 'ws://192.168.1.10:8080/race');
+  assert.equal(link.searchParams.get('server'), 'ws://192.168.1.10:8081/race');
+});
+
+test('invites from the game server itself carry only the room code', () => {
+  const tunnel = 'https://test-tunnel.trycloudflare.com';
+  const link = new URL(inviteLink(`${tunnel}/?server=wss%3A%2F%2Fold.example%2Frace`, 'wss://test-tunnel.trycloudflare.com/race', 'C7DE03'));
+  assert.equal(link.toString(), `${tunnel}/?room=C7DE03`);
+  const lan = new URL(inviteLink('http://192.168.1.10:8080/', 'ws://192.168.1.10:8080/race', 'C7DE03'));
+  assert.equal(lan.search, '?room=C7DE03');
 });

@@ -1,6 +1,6 @@
 # Slipstream: notes for Claude Code
 
-Overhead kart-racing game (Phaser + TypeScript, Matter.js physics) played online with coworkers. The owner hosts it from this Windows PC; coworkers join from their own networks via a browser.
+Overhead kart-racing game (Phaser + TypeScript, Matter.js physics) played online with coworkers. The owner hosts it from a Windows PC or this MacBook; coworkers join from their own networks via a browser.
 
 ## Run it
 
@@ -8,7 +8,14 @@ Overhead kart-racing game (Phaser + TypeScript, Matter.js physics) played online
 - **Dev:** `npm run dev` (solo, Vite). `npm run build` then `npm run multiplayer` for a local server on :8080.
 - **Checks:** `npm run check` (tests + type-check + build). Node 24 is installed on this PC; the project needs 22.12+.
 
-## Layout
+## Repo layout
+
+- Root holds only what tools need there (`package.json`, `index.html` for Vite, `tsconfig.json`, `README.md`) plus the two double-click launchers, `Start-Multiplayer.cmd` (Windows) and `Start-Multiplayer.command` (Mac).
+- `docs/`: `MULTIPLAYER.md` (hosting online), `HOSTING.md` (static Sites build, LAN serving), `PROJECT_BRIEF.md` (original design brief). The CI artifact in `.github/workflows/check.yml` ships `docs/MULTIPLAYER.md`.
+- Agent config: this file lives at `.claude/CLAUDE.md` (Claude Code loads it from here); `.claude/launch.json` defines the preview servers; `.openai/hosting.json` is the Codex Sites project id (keep it so the hosted URL stays the same).
+- `scripts/`: launcher, build and static-serve scripts. Tests sit next to the code as `src/*.test.mjs`.
+
+## Code
 
 - `src/simulation.ts`: physics, bots, laps (shared by client and server). Races default to `LAPS = 6` (online hosts pick 1 to `MAX_LAPS = 10` in the lobby). `tuning.topSpeed = 7.95` gives 80 km/h on the HUD (11.52 gives 100; HUD km/h = speed × 13).
 - Boosts (`BOOST` in `src/simulation.ts`): pads give 1 s of boost; a drift held with steering charges a drift boost (level 1 at 0.5 s, level 2 at 1 s, steering one way; changing direction restarts the charge) released when Space is let go. Boost pushes a kart from 80 to about 100 km/h. Pad positions are per track (`pads`: distance after the start line + sideways offset). `boost` and `driftCharge` travel in snapshots.
