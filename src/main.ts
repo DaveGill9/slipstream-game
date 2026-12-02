@@ -44,6 +44,7 @@ import {
   INTRO,
   COUNTDOWN,
   driftLevel,
+  tyreSlip,
   type Input,
   type Kart,
 } from "./simulation";
@@ -157,11 +158,25 @@ const pixelScale = () => Math.max(0.5, innerHeight / VIEW_HEIGHT);
 const viewZoom = () => pixelScale() * devicePixelRatio;
 // HTML menus grow with the window too, so they are not tiny on 4K screens.
 const menuScale = () => Math.min(2.5, Math.max(1, innerHeight / 1100));
+type TyreSmoke = {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  alpha: number;
+  age: number;
+  layer: number;
+};
+
 class Race extends Phaser.Scene {
   sim!: Simulation;
   sprites: Phaser.GameObjects.Image[] = [];
   marks!: Phaser.GameObjects.RenderTexture;
-  effects!: Phaser.GameObjects.Graphics;
+  bridgeMarks?: Phaser.GameObjects.RenderTexture;
+  lastSkidTime = -1;
+  nextSmokeTime = 0;
+  tyreSmoke: TyreSmoke[] = [];
+  skidBrush!: Phaser.GameObjects.Graphics;
   /** The F2 engineering panel (solo), HTML over the canvas. */
   debug?: HTMLElement;
   keys!: Record<string, Phaser.Input.Keyboard.Key>;
@@ -267,7 +282,7 @@ class Race extends Phaser.Scene {
     } catch {
       /* Storage may be disabled. */
     }
-    this.effects = this.add.graphics().setDepth(2);
+    this.skidBrush = this.make.graphics({ x: 0, y: 0 }, false);
     this.trails = this.add.graphics().setDepth(4);
     this.padShine = this.add.graphics().setDepth(1.5);
     this.fx = [
@@ -333,12 +348,23 @@ class Race extends Phaser.Scene {
     );
     this.deck?.destroy();
     this.deck = undefined;
-    if (track.bridge)
+    this.bridgeMarks?.destroy();
+    this.bridgeMarks = undefined;
+    if (track.bridge) {
       this.deck = this.sharpen(
         this.add
           .image(track.bridge.x, track.bridge.y, `deck-${key}`)
           .setDepth(7),
       );
+      const size = deckSize(track);
+      this.bridgeMarks = this.sharpen(
+        this.add.renderTexture(
+          track.bridge.x - size / 2, track.bridge.y - size / 2, size, size,
+        )
+        .setOrigin(0)
+        .setDepth(7.1),
+      );
+    }
     this.fitCamera();
     this.cameras.main.setBackgroundColor(
       track.theme === "street" ? "#8e908a" : "#6e834c",
@@ -442,7 +468,7 @@ class Race extends Phaser.Scene {
       this.sim.destroy();
       this.sim = this.attractSimulation();
       this.sprites.forEach((s, i) => s.setVisible(i < this.sim.karts.length));
-      this.marks.clear();
+      this.clearTyreMarks();
       this.fitCamera();
       this.planPath();
     }
@@ -838,7 +864,7 @@ class Race extends Phaser.Scene {
     this.sprites.forEach((s, i) => s.setVisible(i < this.soloKarts));
     this.sim.destroy();
     this.sim = this.soloSim();
-    this.marks.clear();
+    this.clearTyreMarks();
     this.recordedLaps = 0;
     this.lapNotice = "";
     this.lapNoticeUntil = 0;
@@ -1273,7 +1299,7 @@ class Race extends Phaser.Scene {
       this.watching = -1;
       this.nextRace = undefined;
       this.accumulator = 0;
-      this.marks.clear();
+      this.clearTyreMarks();
       this.closeMenus();
       this.sprites.forEach((sprite, i) =>
         sprite.setVisible(i < state.karts.length),
@@ -1374,7 +1400,9 @@ class Race extends Phaser.Scene {
       topSpeed: 0.25,
       braking: 0.0001,
       steering: 0.004,
+      fastSteering: 0.05,
       grip: 0.02,
+      lateralGrip: 0.01,
       driftGrip: 0.005,
       recovery: 0.005,
       bounce: 0.05,
@@ -1397,7 +1425,10 @@ class Race extends Phaser.Scene {
         button.addEventListener("click", () => {
           const k = key as keyof typeof tuning;
           this.tunedSession = true;
-          tuning[k] = Math.max(0.00001, tuning[k] + sign * steps[k]);
+          const value = tuning[k] + sign * steps[k];
+          const max = k === "fastSteering" || k === "angularDamping" ? 1 : Infinity;
+          const min = k === "angularDamping" ? steps.angularDamping : 0.00001;
+          tuning[k] = Math.max(min, Math.min(max, value));
           this.showDebug();
         });
         row.append(button);
@@ -1429,6 +1460,60 @@ class Race extends Phaser.Scene {
         g.fillStyle(0xfff2b3, lit).fillPoints(chevron(pad, along), true);
       });
     }
+  }
+  clearTyreMarks() {
+    this.marks.clear();
+    this.bridgeMarks?.clear();
+  }
+  skidIntensity(k: Kart) {
+    if (k.body.speed <= 2 || k.resetRemaining || (this.sim.easy && !k.input.drift))
+      return 0;
+    const threshold = k.input.drift ? 0.055 : 0.13;
+    const speed = k.input.drift ? 1 : Phaser.Math.Clamp(k.body.speed - 4, 0, 1);
+    return speed * Phaser.Math.Clamp((tyreSlip(k.body) - threshold) / 0.16, 0, 1);
+  }
+  drawSkid(
+    k: Kart,
+    at: { x: number; y: number; a: number },
+    intensity: number,
+    smoke: boolean,
+  ) {
+    const upper = this.track.layer[k.segment] === LAYER.over;
+    const marks = (upper && this.bridgeMarks) || this.marks;
+    const { x: vx, y: vy } = k.body.velocity;
+    const fx = Math.cos(at.a),
+      fy = Math.sin(at.a);
+    const g = this.skidBrush;
+    g.lineStyle(2, 0x1c2b2b, 0.08 + 0.22 * intensity);
+    for (const side of [-6, 6]) {
+      const x = at.x - 7 * fx - side * fy,
+        y = at.y - 7 * fy + side * fx;
+      g.lineBetween(
+        Math.round(x - vx * 0.85), Math.round(y - vy * 0.85),
+        Math.round(x), Math.round(y),
+      );
+      if (smoke) this.tyreSmoke.push({
+        x, y, vx: vx * 0.1, vy: vy * 0.1,
+        alpha: intensity, age: 0, layer: upper ? 1 : 0,
+      });
+    }
+    marks.draw(g, -marks.x, -marks.y);
+    g.clear();
+  }
+  drawTyreSmoke(delta: number) {
+    const life = 300;
+    this.tyreSmoke = this.tyreSmoke.filter((puff) => {
+      puff.age += delta;
+      if (puff.age >= life) return false;
+      const time = puff.age / life,
+        size = 2 + Math.floor(time * 4),
+        x = Math.round(puff.x + puff.vx * puff.age * 0.06 - size / 2),
+        y = Math.round(puff.y + puff.vy * puff.age * 0.06 - size / 2);
+      this.fx[puff.layer]
+        .fillStyle(0xdfdfbf, 0.45 * puff.alpha * (1 - time))
+        .fillRect(x, y, size, size);
+      return true;
+    });
   }
   /** Boost flames from the exhausts and sparks off the rear tyres. */
   drawKartFx(k: Kart) {
@@ -1637,13 +1722,15 @@ class Race extends Phaser.Scene {
     const player = this.sim.karts[this.playerId] || this.sim.karts[0],
       b = player.body;
     const racingNow = this.state === "race" || this.state === "pause";
-    this.effects.clear();
     this.trails.clear();
     for (const g of this.fx) g.clear();
     this.drawPads();
     // Knocks against walls and other karts, heard for our own kart only.
     if (this.listeningTo !== this.sim) {
       this.listeningTo = this.sim;
+      this.lastSkidTime = -1;
+      this.nextSmokeTime = 0;
+      this.tyreSmoke = [];
       Matter.Events.on(this.sim.engine, "collisionStart", (event) => {
         if (this.state !== "race") return;
         const mine = `kart-${this.playerId}`;
@@ -1668,8 +1755,7 @@ class Race extends Phaser.Scene {
         ? {
             speed: Math.hypot(b.velocity.x, b.velocity.y) / tuning.topSpeed,
             throttle: Math.abs(player.input.throttle),
-            skid:
-              player.input.drift && Math.hypot(b.velocity.x, b.velocity.y) > 2,
+            skid: this.state === "race" ? this.skidIntensity(player) : 0,
             draft: player.draft,
           }
         : null,
@@ -1679,6 +1765,10 @@ class Race extends Phaser.Scene {
     const fade = Math.exp(-Math.min(delta, 100) / SMOOTHING_MS);
     this.renderAlpha = Phaser.Math.Clamp(this.accumulator / (1000 / 60), 0, 1);
     const drawnAt: { x: number; y: number; a: number }[] = [];
+    const skidSample = this.state === "race" && this.sim.time !== this.lastSkidTime;
+    const makeSmoke = skidSample && this.sim.time >= this.nextSmokeTime;
+    if (skidSample) this.lastSkidTime = this.sim.time;
+    if (makeSmoke) this.nextSmokeTime = this.sim.time + 0.04;
     for (const k of this.sim.karts) {
       const s = this.sprites[k.id],
         smooth = this.smoothing[k.id],
@@ -1730,30 +1820,12 @@ class Race extends Phaser.Scene {
         }
       }
       if (showFx && !k.resetRemaining) this.drawKartFx(k);
-      if (this.state === "race" && k.input.drift && speed > 2) {
-        this.effects.fillStyle(0x1c2b2b, 0.24);
-        for (const side of [-1, 1]) {
-          const x =
-              k.body.position.x -
-              Math.cos(k.body.angle) * 7 -
-              Math.sin(k.body.angle) * side * 6,
-            y =
-              k.body.position.y -
-              Math.sin(k.body.angle) * 7 +
-              Math.cos(k.body.angle) * side * 6;
-          this.effects.fillRect(Math.round(x), Math.round(y), 2, 2);
-        }
-        this.marks.draw(this.effects);
-        this.effects.clear();
-        this.effects.fillStyle(0xdfdfbf, 0.35);
-        this.effects.fillRect(
-          k.body.position.x - 12 * Math.cos(k.body.angle),
-          k.body.position.y - 12 * Math.sin(k.body.angle),
-          4,
-          4,
-        );
+      if (skidSample && !k.finish) {
+        const skid = this.skidIntensity(k);
+        if (skid > 0) this.drawSkid(k, at, skid, makeSmoke);
       }
     }
+    this.drawTyreSmoke(this.state === "pause" ? 0 : Math.min(delta, 100));
     if (attracting) {
       // runAttract() has placed the camera; the race HUD stays hidden and
       // is not redrawn.

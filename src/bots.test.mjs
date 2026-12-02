@@ -20,10 +20,9 @@ for (const track of Object.values(tracks)) {
   });
 }
 
-// Lap times of one hard bot on its own (all of its pace, none of a mixed
-// field's), as a guard against slower driving. The old follow-the-centreline
-// bots managed about 25.5 / 32 / 34 s.
-const pace = { foundry: 24.5, overpass: 30.5, valencia: 32.5 };
+// Flying laps for a lone hard bot. The speed-sensitive steering makes it
+// brake earlier for corners. On the new handling it ran 25.18 / 31.43 / 32.82 s.
+const pace = { foundry: 25.7, overpass: 32, valencia: 33.4 };
 for (const track of Object.values(tracks))
   test(`${track.id}: a bot on its own laps quickly and cleanly`, () => {
     const s = new Simulation(1, new Set(), track, 2),

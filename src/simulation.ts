@@ -100,12 +100,47 @@ export const tuning = {
   topSpeed: 7.95,
   braking: 0.0009,
   steering: 0.042,
+  fastSteering: 0.7,
   grip: 0.2,
+  lateralGrip: 0.14,
   driftGrip: 0.035,
   recovery: 0.035,
   bounce: 0.25,
-  angularDamping: 0.8,
+  angularDamping: 0.25,
 };
+const FULL_LOCK_SPEED = 2.3;
+export const DRIFT_STEERING = 1.2;
+
+/** Full steering at low speed, easing off toward the on-road cruising limit. */
+export function steeringLimit(speed: number, powerLimit: number) {
+  // With road drag the engine's taper limit is higher than cruising speed.
+  const range = Math.max(0.1, powerLimit * 0.78 - FULL_LOCK_SPEED);
+  const fast = Math.min(1, Math.max(0, (speed - FULL_LOCK_SPEED) / range));
+  return tuning.steering * (1 + (tuning.fastSteering - 1) * fast);
+}
+
+/** Sideways speed the tyres can scrub per step. Low speed leaves more grip. */
+export function lateralGripLimit(forwardSpeed: number, throttle = 1) {
+  // Easing off frees grip for cornering even before the kart slows.
+  const coastGrip = 0.045 * (1 - Math.abs(throttle));
+  return tuning.lateralGrip + coastGrip + 0.1 * Math.max(0, 5.2 - forwardSpeed);
+}
+
+/** Sideways speed as a fraction of total speed, from the current physics pose. */
+export function tyreSlip(body: Matter.Body) {
+  const { x, y } = body.velocity;
+  const speed = Math.hypot(x, y);
+  return speed > 0
+    ? Math.abs(y * Math.cos(body.angle) - x * Math.sin(body.angle)) / speed
+    : 0;
+}
+
+/** Keep extra inertia from extending collision spin beyond full lock. */
+export function steeringMomentum(angularVelocity: number) {
+  const limit = tuning.steering * DRIFT_STEERING;
+  return Math.max(-limit, Math.min(limit, angularVelocity));
+}
+
 export class Kart {
   body: Matter.Body;
   previousPosition: { x: number; y: number };
@@ -356,11 +391,22 @@ export class Simulation {
         r = { x: -f.y, y: f.x };
       const forward = b.velocity.x * f.x + b.velocity.y * f.y,
         side = b.velocity.x * r.x + b.velocity.y * r.y;
-      const targetGrip = k.input.drift && !off ? tuning.driftGrip : tuning.grip;
+      const drifting = k.input.drift && !off;
+      const targetGrip = drifting ? tuning.driftGrip : tuning.grip;
       k.grip += (targetGrip - k.grip) * tuning.recovery * 10;
+      // At the tyre limit the same sideways force has to correct increasing
+      // slip. The rear steps out, adding yaw in the direction of the turn.
+      const wantedGrip = side * k.grip;
+      const gripLimit =
+        !this.easy && !off && !drifting && k.driftCharge === 0
+          ? lateralGripLimit(forward, k.input.throttle)
+          : Infinity;
+      const correction = Math.max(-gripLimit, Math.min(gripLimit, wantedGrip));
+      const excess = wantedGrip - correction;
+      const oversteer = -0.05 * Math.max(-0.4, Math.min(0.4, excess));
       Matter.Body.setVelocity(b, {
-        x: b.velocity.x - r.x * side * k.grip,
-        y: b.velocity.y - r.y * side * k.grip,
+        x: b.velocity.x - r.x * correction,
+        y: b.velocity.y - r.y * correction,
       });
       b.frictionAir = off ? 0.055 : 0.01;
       b.restitution = tuning.bounce;
@@ -426,16 +472,22 @@ export class Simulation {
       // normal moving steering or allowing free rotation at a standstill.
       const wallRecovery =
         n.distance > ROAD / 2 && Math.abs(k.input.throttle) > 0.1 ? 0.22 : 0;
+      const rollingSteer = Math.min(1, Math.abs(forward) / FULL_LOCK_SPEED);
+      // A kart pinned against a wall still needs to turn promptly to get free.
+      const response =
+        wallRecovery > rollingSteer
+          ? Math.max(0.8, tuning.angularDamping)
+          : tuning.angularDamping;
       const steering =
         k.input.steer *
-        tuning.steering *
-        Math.max(wallRecovery, Math.min(1, Math.abs(forward) / 2.3)) *
+        steeringLimit(Math.abs(forward), topSpeed) *
+        Math.max(wallRecovery, rollingSteer) *
         Math.sign(forward || 1) *
-        (k.input.drift ? 1.2 : 1);
+        (k.input.drift ? DRIFT_STEERING : 1);
       Matter.Body.setAngularVelocity(
         b,
-        b.angularVelocity * (1 - tuning.angularDamping) +
-          steering * tuning.angularDamping,
+        steeringMomentum(b.angularVelocity) * (1 - response) +
+          (steering + oversteer) * response,
       );
       if (this.easy) this.guardRail(k);
       const gate = gatePosition(k.nextGate, this.gateCount);

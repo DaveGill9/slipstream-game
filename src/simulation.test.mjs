@@ -8,6 +8,7 @@ import {
   BOOST,
   CATCH_UP,
   driftLevel,
+  tyreSlip,
 } from "./simulation.ts";
 import { tracks, LAYER } from "./track.ts";
 const {
@@ -332,6 +333,35 @@ test("a boost pad pushes a kart past its normal top speed for about a second", (
   assert.ok(peak <= tuning.topSpeed * BOOST.speedCap);
   s.destroy();
 });
+test("fast turns can saturate the tyres, and lifting or countersteering catches the slide", () => {
+  function turn({ easy = false, steer = 1, boost = 0, recover = null } = {}) {
+    const s = new Simulation(1, new Set([0]), tracks.foundry, LAPS, false, easy);
+    const k = s.karts[0];
+    Matter.Body.setPosition(k.body, { x: 1120, y: 1290 });
+    Matter.Body.setVelocity(k.body, { x: (boost ? 92 : 80) / 13, y: 0 });
+    k.boost = boost;
+    for (let i = 0; i < 22; i++) s.step({ ...idle, throttle: 1, steer });
+    const slip = tyreSlip(k.body);
+    assert.equal(k.driftCharge, 0);
+    if (!boost) assert.equal(k.boost, 0);
+    if (recover)
+      for (let i = 0; i < 12; i++) s.step(recover(i));
+    const after = tyreSlip(k.body);
+    s.destroy();
+    return { slip, after };
+  }
+  const held = turn({ recover: () => ({ ...idle, throttle: 1, steer: 1 }) });
+  const lifted = turn({ recover: () => ({ ...idle, steer: 1 }) });
+  assert.ok(held.slip > turn({ steer: 0.7 }).slip + 0.04);
+  assert.ok(lifted.after < held.after * 0.8);
+  const caught = turn({
+    boost: 0.8,
+    recover: (i) => ({ ...idle, steer: i < 5 ? -0.65 : 0 }),
+  });
+  assert.ok(caught.slip > turn({ boost: 0.8, easy: true }).slip + 0.045);
+  assert.ok(caught.after < caught.slip / 2);
+});
+
 test("holding a slide charges a drift boost that fires on release", () => {
   const s = new Simulation(1),
     k = s.karts[0];

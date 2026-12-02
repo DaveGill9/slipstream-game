@@ -257,10 +257,10 @@
           "type": "",
           "rotation": 0,
           "visible": true,
-          "x": 790,
-          "y": 1450,
-          "width": 380,
-          "height": 58
+          "x": 766,
+          "y": 1442,
+          "width": 428,
+          "height": 100
         },
         {
           "id": 4,
@@ -268,10 +268,10 @@
           "type": "",
           "rotation": 0,
           "visible": true,
-          "x": 1240,
-          "y": 1150,
-          "width": 280,
-          "height": 65
+          "x": 1208,
+          "y": 1122,
+          "width": 328,
+          "height": 100
         },
         {
           "id": 5,
@@ -279,10 +279,10 @@
           "type": "",
           "rotation": 0,
           "visible": true,
-          "x": 100,
-          "y": 100,
-          "width": 270,
-          "height": 60
+          "x": 76,
+          "y": 80,
+          "width": 318,
+          "height": 100
         }
       ]
     },

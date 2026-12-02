@@ -14,7 +14,6 @@ import {
   HEADS,
   METAL,
   parasol,
-  pixelPolygon,
   spectator,
   stripes,
   turnedPanel,
@@ -37,6 +36,7 @@ import {
   drawTree,
   pick,
   pixelLine,
+  pixelPolygon,
   rect,
   rng,
   type Ctx,
@@ -670,16 +670,16 @@ function paintTrackside(
           heading = s.heading(at),
           lamp = Math.round(along / 70) % 2 === 0;
         for (const side of [-1, 1]) {
-          const d = lamp ? wallOut + 9 : wallOut + 21,
+          const d = lamp ? wallOut + 9 : wallOut + 27,
             normal = {
               x: -Math.sin(heading) * side,
               y: Math.cos(heading) * side,
             },
             p = { x: centre.x + normal.x * d, y: centre.y + normal.y * d };
-          if (!free(p, d, 10)) continue;
+          if (!free(p, d, lamp ? 10 : 23)) continue;
           if (
             !lamp &&
-            boards.some((b) => Math.hypot(b.x - p.x, b.y - p.y) < 30)
+            boards.some((b) => Math.hypot(b.x - p.x, b.y - p.y) < 40)
           )
             continue;
           if (lamp) streetLamp(c, p, { x: -normal.x, y: -normal.y });
@@ -697,7 +697,7 @@ function paintTrackside(
       const i = s.mod(run[1]),
         d = wallOut + 26,
         p = offsetLine(-sign * d)[i];
-      if (!ground(i) || !free(p, d, 14)) continue;
+      if (!ground(i) || !free(p, d, 24)) continue;
       marshalPost(c, p, circuitLivery(track.id));
     }
 }
@@ -730,21 +730,30 @@ function streetLamp(c: Ctx, p: Point, toRoad: Point) {
   rect(c, "#f6e9a8", hx - 1, hy - 1, 3, 2);
 }
 function marshalPost(c: Ctx, p: Point, livery: Livery) {
-  const x = Math.round(p.x) - 8,
-    y = Math.round(p.y) - 7;
-  // Paved apron, glazed booth, overhanging canopy and its flagstaff.
-  rect(c, "#aba790", x - 2, y + 1, 21, 17);
-  rect(c, SHADOW, x + 3, y + 4, 16, 12);
-  rect(c, METAL.ink, x, y, 16, 14);
-  rect(c, "#6a9095", x + 1, y + 7, 14, 4);
-  rect(c, METAL.cream, x + 9, y + 7, 1, 4);
-  rect(c, livery.shade, x - 1, y - 1, 18, 9);
-  rect(c, livery.paint, x - 1, y - 2, 18, 8);
-  stripes(c, x + 1, y - 1, livery.trim);
-  rect(c, METAL.cream, x, y + 5, 16, 1);
-  rect(c, METAL.ink, x + 18, y - 4, 1, 14);
-  rect(c, "#429263", x + 19, y - 4, 5, 4);
-  rect(c, "#88b77a", x + 19, y - 4, 3, 1);
+  const x = Math.round(p.x) - 13,
+    y = Math.round(p.y) - 10;
+  rect(c, "#b0ac94", x - 2, y + 2, 33, 25);
+  rect(c, SHADOW, x + 5, y + 6, 26, 19);
+  rect(c, "#ccd2bb", x, y, 26, 21);
+  rect(c, "#729396", x + 1, y + 12, 24, 6);
+  for (const dx of [3, 12, 21]) {
+    rect(c, "#adc0b5", x + dx, y + 12, 3, 2);
+    rect(c, "#d9d8bd", x + dx + 3, y + 12, 1, 6);
+  }
+  rect(c, livery.shade, x - 1, y - 1, 28, 14);
+  rect(c, livery.paint, x - 1, y - 2, 28, 12);
+  stripes(c, x + 2, y + 1, livery.trim);
+  rect(c, METAL.cream, x, y + 9, 26, 1);
+  rect(c, "#87978b", x + 29, y - 6, 2, 23);
+  pixelPolygon(c, "#5c9a68", [
+    { x: x + 31, y: y - 6 },
+    { x: x + 36, y: y - 8 },
+    { x: x + 41, y: y - 6 },
+    { x: x + 40, y: y - 1 },
+    { x: x + 35, y: y - 3 },
+    { x: x + 31, y: y - 1 },
+  ]);
+  rect(c, "#9bbc86", x + 33, y - 6, 3, 1);
 }
 
 function paintPad(c: Ctx, pad: Pad) {
@@ -808,7 +817,7 @@ function paintGrandstand(
     D = across ? g.height : g.width,
     x0 = -Math.floor(W / 2),
     y0 = -Math.floor(D / 2),
-    roof = Math.round(D * 0.4);
+    roof = Math.round(D * 0.43);
   c.save();
   c.translate(cx, cy);
   c.rotate(turn);
@@ -821,36 +830,55 @@ function paintGrandstand(
       rect(c, METAL.cream, x, y0 - 11, 2, 1);
     }
   }
-  rect(c, "#4a5f5b", x0, y0, W, D);
-  for (let y = y0 + roof + 1, row = 0; y < y0 + D - 4; y += 6, row++) {
-    rect(c, row % 2 ? "#5e7873" : "#54716c", x0 + 2, y, W - 4, 3);
-    for (let x = x0 + 3; x < x0 + W - 5; x += 5)
-      if (random() < 0.78)
-        spectator(c, x, y, pick(random, CROWD), pick(random, HEADS));
-  }
-  for (let x = x0 + 44; x < x0 + W - 24; x += 60) {
-    rect(c, "#b9bba5", x, y0 + roof, 4, D - roof);
-    for (let y = y0 + roof + 2; y < y0 + D; y += 4)
-      rect(c, "#a2a590", x, y, 4, 1);
-  }
   const livery = circuitLivery(track.id);
-  rect(c, METAL.ink, x0, y0, W, roof);
-  // Separate canopy bays with raised seams and a continuous enamel fascia.
-  for (let x = x0 + 1, bay = 0; x < x0 + W - 1; x += 40, bay++) {
-    const w = Math.min(39, x0 + W - 1 - x);
-    rect(c, bay % 2 ? "#adc0b8" : "#c5cdc0", x, y0 + 1, w, roof - 6);
-    rect(c, METAL.cream, x, y0 + 1, w, 1);
-    rect(c, METAL.steel, x, y0 + roof - 8, w, 3);
-    if (bay % 3 === 0 && w >= 20) {
-      rect(c, livery.paint, x + 2, y0 + 2, 17, 8);
-      stripes(c, x + 4, y0 + 3, livery.trim);
+  const bays = Math.max(1, Math.round(W / 78));
+  rect(c, "#8c9c8d", x0, y0 + 3, W, D - 3);
+  for (let bay = 0; bay < bays; bay++) {
+    const x = x0 + Math.round((W * bay) / bays);
+    const end = x0 + Math.round((W * (bay + 1)) / bays);
+    const w = end - x,
+      mid = x + Math.floor(w / 2);
+    const lip = y0 + roof + (bay % 3 === 1 ? 4 : 0);
+    // A sunlit tread, shaded riser and empty seats amongst groups of fans.
+    for (let y = y0 + roof; y + 9 <= y0 + D - 4; y += 11) {
+      rect(c, "#b5baaa", x + 7, y, w - 9, 9);
+      rect(c, "#788b80", x + 7, y + 9, w - 9, 2);
+      for (let sx = x + 9; sx + 7 < end - 2; sx += 10) {
+        rect(c, bay % 3 === 1 ? livery.paint : "#6d8a81", sx, y + 1, 7, 5);
+        if (random() < 0.76)
+          spectator(c, sx, y, pick(random, CROWD), pick(random, HEADS));
+      }
     }
+    rect(c, "#c1c1af", x, y0 + roof, 6, D - roof);
+    for (let y = y0 + roof + 2; y < y0 + D - 1; y += 4)
+      rect(c, "#909b8e", x + 1, y, 5, 1);
+
+    // Each folded canopy slopes into its neighbour's gutter. The eave
+    // projects farther at the mast and pulls back at both end fixings.
+    const apex = { x: mid - 6, y: y0 + 2 };
+    const left = { x, y: y0 + 7 },
+      right = { x: end, y: y0 + 7 };
+    const eaveL = { x, y: lip - 7 },
+      eaveR = { x: end, y: lip - 7 };
+    const peak = { x: mid, y: lip };
+    pixelPolygon(c, "#a7b9ad", [apex, right, eaveR, peak]);
+    pixelPolygon(c, "#d9ddca", [left, apex, peak, eaveL]);
+    pixelPolygon(c, "#c3cdbc", [apex, eaveR, peak]);
+    pixelLine(c, "#e9e7d1", apex.x, apex.y, peak.x, peak.y - 2);
+    for (const e of [eaveL, eaveR]) {
+      pixelLine(c, "rgba(57,75,71,0.23)", e.x, e.y + 4, mid, lip + 4, 2);
+      pixelLine(c, livery.paint, e.x, e.y, mid, lip, 3);
+    }
+    if (bay % 2 === 0 && w > 30) {
+      rect(c, livery.paint, x + 8, y0 + 11, 19, 9);
+      stripes(c, x + 11, y0 + 13, livery.trim);
+    }
+    rect(c, "#b1beb1", mid - 7, y0, 3, 6);
+    rect(c, METAL.cream, mid - 7, y0, 2, 2);
   }
-  rect(c, livery.paint, x0 + 1, y0 + roof - 5, W - 2, 3);
-  rect(c, "#e3e3d8", x0, y0 + D - 3, W, 2);
-  rect(c, "#8b908b", x0, y0 + D - 1, W, 1);
-  rect(c, "#9aa39a", x0, y0, 2, D);
-  rect(c, "#9aa39a", x0 + W - 2, y0, 2, D);
+  rect(c, "#dde0ce", x0, y0 + D - 3, W, 2);
+  for (let x = x0 + 8; x < x0 + W - 2; x += 16)
+    rect(c, "#98a59b", x, y0 + D - 4, 2, 4);
   c.restore();
 }
 
@@ -900,28 +928,28 @@ function paintTrees(c: Ctx, track: Track, random: Random, reserved: Box[]) {
             : roll < 0.46
               ? "blossom"
               : "leaf",
-      n = 2 + Math.floor(random() * 12),
-      spread = 12 + random() * 30;
+      n = 2 + Math.floor(random() * 7),
+      spread = 24 + random() * 36;
     for (let j = 0; j < n; j++) {
-      const r = kind === "pine" ? 5 + random() * 2 : 5 + random() * 4,
+      const r = kind === "pine" ? 11 + random() * 6 : 14 + random() * 7,
         tx = x + gauss() * spread * 1.4,
         ty = y + gauss() * spread;
-      if (ok(tx, ty, r))
+      if (ok(tx, ty, r * 1.45))
         plants.push({ x: tx, y: ty, r, kind: random() < 0.15 ? "leaf" : kind });
     }
     for (let j = 0; j < n / 2; j++) {
       const a = random() * Math.PI * 2,
         bx = x + Math.cos(a) * (spread + 8),
         by = y + Math.sin(a) * (spread + 6);
-      if (ok(bx, by, 4))
-        plants.push({ x: bx, y: by, r: 2 + random() * 2, kind: "bush" });
+      if (ok(bx, by, 8))
+        plants.push({ x: bx, y: by, r: 4 + random() * 3, kind: "bush" });
     }
   }
   for (let k = 0; k < area / 90000; k++) {
     const x = random() * WORLD.width,
       y = random() * WORLD.height,
-      r = 6 + random() * 3;
-    if (ok(x, y, r)) plants.push({ x, y, r, kind: "leaf" });
+      r = 16 + random() * 6;
+    if (ok(x, y, r * 1.45)) plants.push({ x, y, r, kind: "leaf" });
   }
   plants.sort((a, b) => a.y - b.y);
   for (const p of plants) {
@@ -1107,8 +1135,8 @@ function paintCity(c: Ctx, track: Track, random: Random, reserved: Box[]) {
         }
     }
   for (const t of streetTrees)
-    if (!occupied(t.x - 5, t.y - 5, 10, 10) && nearest(t).distance > clear)
-      drawTree(c, t.x, t.y, 5, random);
+    if (!occupied(t.x - 13, t.y - 13, 26, 26) && nearest(t).distance > clear)
+      drawTree(c, t.x, t.y, 10, random);
 }
 
 function building(
@@ -1233,12 +1261,12 @@ function courtyard(
   rect(c, random() < 0.6 ? "#6f8a4a" : "#b8b5a8", ix, iy, iw, ih);
   rect(c, "rgba(22, 30, 30, 0.3)", ix, iy, iw, 6);
   rect(c, "rgba(22, 30, 30, 0.3)", ix, iy, 5, ih);
-  for (let i = 0; i < (iw * ih) / 700; i++)
+  for (let i = 0; i < (iw * ih) / 1150; i++)
     drawTree(
       c,
-      ix + 8 + random() * (iw - 16),
-      iy + 8 + random() * (ih - 16),
-      4 + random() * 3,
+      ix + 14 + random() * (iw - 28),
+      iy + 14 + random() * (ih - 28),
+      9 + random() * 4,
       random,
     );
   for (let i = 0; i < 6; i++) {
@@ -1277,7 +1305,7 @@ function park(
     disc(c, "#6ba3ae", cx, cy, 8);
     disc(c, "#bfe0e4", cx, cy, 2);
   }
-  for (let i = 0; i < (w * h) / 420; i++) {
+  for (let i = 0; i < (w * h) / 900; i++) {
     const tx = x + 8 + random() * (w - 16),
       ty = y + 8 + random() * (h - 16);
     if (Math.abs(tx - cx) < 10 || Math.abs(ty - cy) < 10) continue;
@@ -1285,7 +1313,7 @@ function park(
       c,
       tx,
       ty,
-      5 + random() * 3,
+      10 + random() * 4,
       random,
       random() < 0.2 ? BLOSSOM : LEAVES,
     );
@@ -1301,9 +1329,9 @@ function carPark(
   random: Random,
 ) {
   rect(c, "#5a5f5e", x, y, w, h);
-  for (let bx = x + 4; bx + 12 < x + w; bx += 13)
-    for (const by of [y + 4, y + h - 22]) {
-      rect(c, "#b9bcb4", bx, by, 1, 18);
+  for (let bx = x + 4; bx + 21 < x + w; bx += 23)
+    for (const by of [y + 4, y + h - 37]) {
+      rect(c, "#b9bcb4", bx, by, 1, 33);
       if (random() < 0.6) drawCar(c, pick(random, CAR_COLOURS), bx + 2, by + 1);
     }
   for (let lx = x + 6; lx < x + w - 6; lx += 16)
@@ -1341,8 +1369,8 @@ function plaza(
   } else if (kind < 0.72) {
     // Café tables under umbrellas.
     const colour = pick(random, ["#bd5d46", "#557578", "#bd935b"]);
-    for (let px = x + 12; px < x + w - 8; px += 18)
-      for (let py = y + 12; py < y + h - 8; py += 18) {
+    for (let px = x + 12; px < x + w - 8; px += 26)
+      for (let py = y + 12; py < y + h - 10; py += 25) {
         if (random() < 0.25) continue;
         rect(c, METAL.steel, px - 6, py - 5, 3, 3);
         rect(c, "#916c50", px + 4, py + 4, 3, 3);
@@ -1366,7 +1394,7 @@ function plaza(
         c,
         x + 18 + random() * (w - 36),
         y + 18 + random() * (h - 36),
-        6 + random() * 2,
+        12 + random() * 3,
         random,
         random() < 0.4 ? BLOSSOM : LEAVES,
       );

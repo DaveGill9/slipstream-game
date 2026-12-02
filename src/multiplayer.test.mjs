@@ -4,7 +4,7 @@ import Matter from "matter-js";
 import { WebSocket } from "ws";
 import { Room } from "../server/rooms.mjs";
 import { startServer } from "../server/index.mjs";
-import { INTRO, COUNTDOWN } from "./simulation.ts";
+import { INTRO, COUNTDOWN, Simulation, tyreSlip } from "./simulation.ts";
 /** Ticks from the start of a race until the karts can drive. */
 const START = (INTRO + COUNTDOWN) * 60;
 function setup() {
@@ -52,6 +52,53 @@ test("rooms require two ready players and host permission; inputs control distin
   assert.ok(room.sim.karts[1].body.position.x < before[1] - 20);
   assert.equal(room.sim.humans.size, 2);
   room.destroy();
+});
+test("server snapshot replay preserves steering momentum through an oversteer recovery", () => {
+  const { room, a, b } = setup();
+  start(room, a, b);
+  const serverKart = room.sim.karts[0];
+  Matter.Body.setPosition(serverKart.body, { x: 1120, y: 1290 });
+  Matter.Body.setVelocity(serverKart.body, { x: 92 / 13, y: 0 });
+  serverKart.boost = 0.8;
+  for (let i = 1; i <= 22; i++) {
+    room.message(a, { type: "input", seq: i, throttle: 1, steer: 1 });
+    room.tick();
+  }
+
+  const snapshot = room.snapshot();
+  const replay = new Simulation(2, new Set([0, 1]), room.sim.track, snapshot.laps, true);
+  try {
+    assert.ok(tyreSlip(serverKart.body) > 0.17, "the replay must start mid-slide");
+    assert.ok(snapshot.karts[0].angular > 0.02, "the kart must still be turning");
+    replay.time = snapshot.time;
+    for (const remote of snapshot.karts) {
+      const k = replay.karts[remote.id];
+      Matter.Body.setPosition(k.body, { x: remote.x, y: remote.y });
+      Matter.Body.setVelocity(k.body, { x: remote.vx, y: remote.vy });
+      Matter.Body.setAngle(k.body, remote.angle);
+      Matter.Body.setAngularVelocity(k.body, remote.angular);
+      k.previousPosition = { ...k.body.position };
+      for (const key of ["grip", "segment", "boost", "driftCharge", "driftDir", "railTurn"])
+        k[key] = remote[key];
+    }
+    const idle = { throttle: 0, steer: 0, drift: false };
+    for (let i = 1; i <= 20; i++) {
+      const input = { ...idle, steer: i <= 5 ? 0 : i <= 10 ? -0.65 : 0 };
+      room.message(a, { type: "input", seq: 22 + i, ...input });
+      room.tick();
+      replay.step(input, new Map([[0, input], [1, idle]]));
+      const predicted = replay.karts[0].body, authoritative = serverKart.body;
+      assert.ok(Math.abs(predicted.angularVelocity - authoritative.angularVelocity) < 0.0001);
+      assert.ok(Math.abs(predicted.angle - authoritative.angle) < 0.001);
+      assert.ok(Math.hypot(
+        predicted.position.x - authoritative.position.x,
+        predicted.position.y - authoritative.position.y,
+      ) < 0.1);
+    }
+  } finally {
+    replay.destroy();
+    room.destroy();
+  }
 });
 test("stale controls stop, forged state is ignored, and reconnect tokens keep the correct seat", () => {
   const { room, a, b } = setup();
