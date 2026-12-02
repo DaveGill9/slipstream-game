@@ -44,7 +44,7 @@ export function disc(
   }
 }
 
-/** A rough-edged oval built from 2 px rows, for water, sand and dirt. */
+/** A rough-edged oval built from single-pixel rows, for water, sand and dirt. */
 export function blob(
   c: Ctx,
   colour: string,
@@ -54,20 +54,13 @@ export function blob(
   ry: number,
   phase = 0,
 ) {
-  for (let y = -ry; y < ry; y += 2) {
+  for (let y = -ry; y < ry; y++) {
     const half =
       rx *
       Math.sqrt(Math.max(0, 1 - (y / ry) ** 2)) *
       (1 + 0.07 * Math.sin(y * 0.07 + phase));
     const shift = Math.sin(y * 0.031 + phase * 2) * rx * 0.08;
-    rect(
-      c,
-      colour,
-      Math.round((cx - half + shift) / 2) * 2,
-      cy + y,
-      Math.round(half) * 2,
-      2,
-    );
+    rect(c, colour, cx - half + shift, cy + y, half * 2, 1);
   }
 }
 
@@ -108,22 +101,27 @@ export function drawTree(
   palette: readonly string[] = LEAVES,
 ) {
   disc(c, SHADOW, x + r * 0.45, y + r * 0.6, r);
-  disc(c, palette[0], x, y, r);
-  disc(c, palette[1], x - 1, y - 1, r - 1.2);
-  disc(c, palette[2], x - r * 0.3, y - r * 0.32, r * 0.55);
-  disc(c, palette[3], x - r * 0.42, y - r * 0.45, Math.max(1, r * 0.22));
-  // A few darker gaps in the leaves so the crown is not a flat ball.
-  for (let i = 0; i < r; i++) {
-    const a = random() * Math.PI * 2,
-      d = random() * r * 0.75;
-    rect(c, palette[0], x + Math.cos(a) * d, y + Math.sin(a) * d, 1, 1);
+  // Overlapping boughs leave a scalloped outline and bands of leaf clusters.
+  const lean = (random() - 0.5) * r * 0.32;
+  disc(c, palette[0], x, y + 1, r * 0.88);
+  for (const [dx, dy, size] of [
+    [0.34, 0.12, 0.61],
+    [-0.38, 0.1, 0.56],
+    [0.05, -0.4, 0.59],
+  ]) {
+    const bx = x + dx * r + lean,
+      by = y + dy * r;
+    disc(c, palette[0], bx, by, size * r);
+    disc(c, palette[1], bx - 1, by - 1, size * r - 0.7);
+    disc(c, palette[2], bx - 1.5, by - 2, size * r * 0.62);
+    rect(c, palette[3], bx - 2, by - 3, 2, 1);
   }
 }
-export const LEAVES = ["#3f5a2e", "#587636", "#78964a", "#9ab45e"] as const;
-export const AUTUMN = ["#6b4a26", "#9a6a2c", "#c48f3c", "#e2b85e"] as const;
-export const BLOSSOM = ["#4f6a34", "#6f8c44", "#d79ab0", "#f0c8d4"] as const;
+export const LEAVES = ["#304b40", "#486849", "#718952", "#a2ae66"] as const;
+export const AUTUMN = ["#664735", "#9b6439", "#c8914e", "#ebc878"] as const;
+export const BLOSSOM = ["#504f47", "#967175", "#d79598", "#f1c7b0"] as const;
 
-/** A conifer: darker and spikier than a broad-leaved tree. */
+/** Three overlapping whorls, with a broken, stepped lower silhouette. */
 export function drawPine(
   c: Ctx,
   x: number,
@@ -131,22 +129,25 @@ export function drawPine(
   r = 6,
   random: Random = Math.random,
 ) {
-  disc(c, SHADOW, x + r * 0.5, y + r * 0.7, r);
-  disc(c, "#2f4730", x, y, r);
-  for (let i = 0; i < 10; i++) {
-    const a = (i / 10) * Math.PI * 2 + random() * 0.3;
-    rect(
-      c,
-      "#2f4730",
-      x + Math.cos(a) * (r + 0.5) - 0.5,
-      y + Math.sin(a) * (r + 0.5) - 0.5,
-      1,
-      1,
-    );
+  const lean = random() < 0.5 ? 0 : 1;
+  disc(c, SHADOW, x + 3, y + 4, r * 0.85);
+  rect(c, "#594e3d", x - 1, y + r - 2, 3, 4);
+  for (let tier = 0; tier < 3; tier++) {
+    const half = Math.round(r * (1 - tier * 0.23));
+    const top = Math.round(y - tier * 2 - half * 0.55);
+    for (let row = 0; row <= half; row++) {
+      rect(c, "#2b4a40", x + lean - row, top + row, row * 2 + 1, 1);
+      if (row > 0)
+        rect(
+          c,
+          tier === 2 ? "#78955f" : "#54795a",
+          x + lean - row,
+          top + row,
+          row,
+          1,
+        );
+    }
   }
-  disc(c, "#40613b", x - 1, y - 1, r * 0.72);
-  disc(c, "#5b7f48", x - 1.5, y - 1.5, r * 0.38);
-  rect(c, "#7a9a58", x - 2, y - 2, 1, 1);
 }
 
 /** A palm tree from above: feathery fronds fanning out from the crown,
@@ -228,20 +229,23 @@ export function drawCar(
   y: number,
   upright = true,
 ) {
-  const [w, h] = upright ? [9, 16] : [16, 9];
-  rect(c, SHADOW, x + 2, y + 2, w, h);
-  rect(c, colour, x, y + 1, w, h - 2);
-  rect(c, colour, x + 1, y, w - 2, h);
-  // Windscreen, roof and rear window.
-  if (upright) {
-    rect(c, "#26343a", x + 1, y + 3, w - 2, 3);
-    rect(c, "rgba(255, 255, 255, 0.22)", x + 2, y + 7, w - 4, 4);
-    rect(c, "#26343a", x + 1, y + 12, w - 2, 2);
-  } else {
-    rect(c, "#26343a", x + 3, y + 1, 3, h - 2);
-    rect(c, "rgba(255, 255, 255, 0.22)", x + 7, y + 2, 4, h - 4);
-    rect(c, "#26343a", x + 12, y + 1, 2, h - 2);
-  }
+  // Both orientations use the same 9 × 16 body and glazing.
+  const part = (paint: string, dx: number, dy: number, w: number, h: number) =>
+    upright
+      ? rect(c, paint, x + dx, y + dy, w, h)
+      : rect(c, paint, x + dy, y + dx, h, w);
+  part(SHADOW, 2, 3, 9, 15);
+  part("#283b3b", 1, 0, 7, 16);
+  part("#283b3b", 0, 2, 9, 12);
+  part(colour, 1, 1, 7, 14);
+  part("#39555e", 1, 4, 7, 3);
+  part("#93b9ba", 2, 4, 4, 1);
+  part("#2d444a", 2, 11, 5, 2);
+  part("rgba(255,255,255,0.32)", 2, 7, 4, 2);
+  part("#f1e8c7", 1, 1, 2, 1);
+  part("#f1e8c7", 6, 1, 2, 1);
+  part("#cf6c54", 1, 14, 2, 1);
+  part("#cf6c54", 6, 14, 2, 1);
 }
 export const CAR_COLOURS = [
   "#bd4c42",

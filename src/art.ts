@@ -8,6 +8,18 @@
 // physics puts them (see wallVertices in src/track.ts).
 import { angleDiff, LAYER, PAD, WALL_GAP, type Track } from "./track";
 import { MAX_KARTS } from "./simulation";
+import {
+  circuitLivery,
+  drawTyre,
+  HEADS,
+  METAL,
+  parasol,
+  pixelPolygon,
+  spectator,
+  stripes,
+  turnedPanel,
+  type Livery,
+} from "./propArt";
 import { paintScenery } from "./scenery";
 import {
   AUTUMN,
@@ -77,14 +89,6 @@ const STREET = {
 };
 /** Tyre-wall belts, one colour per bend. */
 const BELTS = ["#4b63d6", "#bd4c42", "#e3c66a", "#54716c"];
-const SPONSORS = [
-  "#bd4c42",
-  "#4b63d6",
-  "#e3c66a",
-  "#54716c",
-  "#f08a3c",
-  "#2e3436",
-];
 /** Zebra crossings on street circuits, as distances after the start line. */
 const CROSSINGS = [1100, 4650, 7300, 10600];
 const ROOFS = [
@@ -286,7 +290,7 @@ export function paintTrack(c: Ctx, track: Track, easy: boolean) {
   // The ground, and scenery from the track file.
   if (street) paintCity(c, track, random, reserved);
   else paintGrass(c, track, random);
-  reserved.push(...paintScenery(c, track.scenery));
+  reserved.push(...paintScenery(c, track.scenery, circuitLivery(track.id)));
 
   // Everything inside the outer verge is redrawn on top, so scenery that
   // strays towards the road gets a clean edge instead of touching a wall.
@@ -363,18 +367,35 @@ export function paintTrack(c: Ctx, track: Track, easy: boolean) {
   for (const pad of track.pads) paintPad(c, pad);
 
   for (const g of grandstands) paintGrandstand(c, track, g, random);
-  if (sign) {
-    c.font = "bold 18px monospace";
-    const w = Math.ceil(c.measureText(name).width) + 28;
-    rect(c, SHADOW, sign.x + 4, sign.y + 6, w, 30);
-    rect(c, "#2c3a35", sign.x - 2, sign.y - 2, w + 4, 34);
-    rect(c, "#d0b963", sign.x, sign.y, w, 30);
-    rect(c, "#e3d08a", sign.x, sign.y, w, 2);
-    c.fillStyle = "#293e35";
-    c.fillText(name, sign.x + 14, sign.y + 22);
-  }
+  if (sign) paintCircuitSign(c, sign, name, track.id);
   if (!street) paintTrees(c, track, random, reserved);
   if (track.bridge) paintBridgeShadow(c, track, easy);
+}
+
+function paintCircuitSign(c: Ctx, p: Point, name: string, id: string) {
+  const livery = circuitLivery(id);
+  // Threshold the small lettering once at bake time so the sign also uses
+  // solid texels, including for names supplied by custom track files.
+  const label = document.createElement("canvas");
+  const ink = label.getContext("2d")!;
+  const font = "bold 16px monospace";
+  ink.font = font;
+  label.width = Math.max(1, Math.ceil(ink.measureText(name).width) + 2);
+  label.height = 22;
+  ink.font = font;
+  ink.fillText(name, 1, 16);
+  const mask = ink.getImageData(0, 0, label.width, label.height).data;
+  const w = label.width + 38;
+  rect(c, SHADOW, p.x + 4, p.y + 6, w, 30);
+  rect(c, METAL.ink, p.x, p.y, w, 30);
+  rect(c, METAL.steel, p.x + 1, p.y + 1, w - 2, 1);
+  rect(c, livery.paint, p.x + 3, p.y + 4, 22, 21);
+  stripes(c, p.x + 7, p.y + 12, livery.trim);
+  rect(c, livery.paint, p.x + 27, p.y + 24, w - 30, 2);
+  for (let y = 0; y < label.height; y++)
+    for (let x = 0; x < label.width; x++)
+      if (mask[(y * label.width + x) * 4 + 3] >= 128)
+        rect(c, METAL.cream, p.x + 30 + x, p.y + 3 + y, 1, 1);
 }
 
 function paintGrass(c: Ctx, track: Track, random: Random) {
@@ -517,13 +538,11 @@ function paintBarrierDressing(c: Ctx, track: Track, s: Shape, street: boolean) {
         let k = 0;
         walk(track.offsetLine(side * (base + 4)), run, 12, (p, angle) => {
           if (!mine(p, base + 4)) return;
-          c.save();
-          c.translate(Math.round(p.x), Math.round(p.y));
-          c.rotate(angle);
-          rect(c, SHADOW, -5, -3, 12, 9);
-          rect(c, k++ % 2 ? "#e7e4ca" : "#bd4c42", -6, -5, 11, 10);
-          rect(c, "rgba(255, 255, 255, 0.3)", -6, -5, 11, 2);
-          c.restore();
+          const panel = turnedPanel(c, p, angle);
+          panel(SHADOW, -5, -3, 12, 9);
+          panel(METAL.ink, -6, -5, 11, 10);
+          panel(k++ % 2 ? METAL.cream : "#bd4c42", -6, -5, 10, 8);
+          panel("rgba(255,255,255,0.3)", -5, -5, 8, 1);
         });
         continue;
       }
@@ -536,7 +555,9 @@ function paintBarrierDressing(c: Ctx, track: Track, s: Shape, street: boolean) {
           track.offsetLine(side * d),
           run,
           7,
-          (p) => mine(p, d) && tyre(c, p),
+          (p) => {
+            if (mine(p, d)) drawTyre(c, p.x, p.y);
+          },
           first,
         );
       stroke(c, track, side * (base + 1), 3, colour, run);
@@ -551,14 +572,6 @@ function paintBarrierDressing(c: Ctx, track: Track, s: Shape, street: boolean) {
     }
   }
 }
-function tyre(c: Ctx, p: Point) {
-  disc(c, "#171d1d", p.x, p.y, 4);
-  disc(c, "#2f3838", p.x, p.y, 3);
-  disc(c, "#0f1414", p.x, p.y, 1.5);
-  rect(c, "#5a6564", Math.round(p.x) - 2, Math.round(p.y) - 3, 2, 1);
-  return true;
-}
-
 /** Zebra crossings painted across a street circuit. */
 function paintCrossings(c: Ctx, track: Track) {
   const h = track.ROAD / 2;
@@ -619,7 +632,7 @@ function paintTrackside(
       d = wallOut + (street ? 12 : 8);
     for (let along = 90; along < total - 140; along += 330) {
       const side = group++ % 2 ? 1 : -1,
-        colour = SPONSORS[group % SPONSORS.length];
+        livery = circuitLivery(track.id);
       for (let k = 0; k < 3; k++) {
         const at = startAt + along + k * 38;
         if (!ground(track.segmentAt(at))) continue;
@@ -636,7 +649,7 @@ function paintTrackside(
           y: p.y + Math.sin(heading) * k,
         }));
         if (free(p, d, 18) && ends.every((e) => nearest(e).distance > d - 5)) {
-          board(c, p, heading, colour);
+          board(c, p, heading, livery);
           boards.push(p);
         }
       }
@@ -685,19 +698,22 @@ function paintTrackside(
         d = wallOut + 26,
         p = offsetLine(-sign * d)[i];
       if (!ground(i) || !free(p, d, 14)) continue;
-      marshalPost(c, p);
+      marshalPost(c, p, circuitLivery(track.id));
     }
 }
-function board(c: Ctx, p: Point, angle: number, colour: string) {
-  c.save();
-  c.translate(Math.round(p.x), Math.round(p.y));
-  c.rotate(angle);
-  rect(c, SHADOW, -15, 0, 32, 6);
-  rect(c, "#2c3434", -17, -4, 34, 7);
-  rect(c, colour, -16, -3, 32, 5);
-  rect(c, "#edf0da", -12, -1, 10, 1);
-  rect(c, "#edf0da", 2, -2, 9, 3);
-  c.restore();
+function board(c: Ctx, p: Point, angle: number, livery: Livery) {
+  const panel = turnedPanel(c, p, angle);
+  panel(SHADOW, -15, 0, 32, 6);
+  panel(METAL.steel, -13, 0, 3, 5);
+  panel(METAL.steel, 10, 0, 3, 5);
+  panel(METAL.ink, -17, -5, 34, 8);
+  panel(livery.paint, -16, -4, 32, 6);
+  for (let row = 0; row < 4; row++) {
+    panel(livery.trim, -10 - row, -3 + row, 3, 1);
+    panel(livery.trim, -5 - row, -3 + row, 3, 1);
+  }
+  panel(METAL.cream, 2, -3, 11, 1);
+  panel(METAL.cream, 2, -1, 7, 1);
 }
 function streetLamp(c: Ctx, p: Point, toRoad: Point) {
   const x = Math.round(p.x),
@@ -713,17 +729,22 @@ function streetLamp(c: Ctx, p: Point, toRoad: Point) {
   rect(c, "#3d4545", hx - 2, hy - 2, 5, 4);
   rect(c, "#f6e9a8", hx - 1, hy - 1, 3, 2);
 }
-function marshalPost(c: Ctx, p: Point) {
-  const x = Math.round(p.x) - 6,
-    y = Math.round(p.y) - 5;
-  rect(c, SHADOW, x + 3, y + 4, 13, 11);
-  rect(c, "#e3e3d8", x, y, 13, 11);
-  rect(c, "#f08a3c", x, y, 13, 6);
-  rect(c, "#c86a2a", x, y + 4, 13, 2);
-  rect(c, "#2e3436", x + 4, y + 8, 5, 3);
-  // A flag pole with the green flag out.
-  rect(c, "#2e3436", x + 15, y - 6, 1, 10);
-  rect(c, "#58b368", x + 16, y - 6, 5, 3);
+function marshalPost(c: Ctx, p: Point, livery: Livery) {
+  const x = Math.round(p.x) - 8,
+    y = Math.round(p.y) - 7;
+  // Paved apron, glazed booth, overhanging canopy and its flagstaff.
+  rect(c, "#aba790", x - 2, y + 1, 21, 17);
+  rect(c, SHADOW, x + 3, y + 4, 16, 12);
+  rect(c, METAL.ink, x, y, 16, 14);
+  rect(c, "#6a9095", x + 1, y + 7, 14, 4);
+  rect(c, METAL.cream, x + 9, y + 7, 1, 4);
+  rect(c, livery.shade, x - 1, y - 1, 18, 9);
+  rect(c, livery.paint, x - 1, y - 2, 18, 8);
+  stripes(c, x + 1, y - 1, livery.trim);
+  rect(c, METAL.cream, x, y + 5, 16, 1);
+  rect(c, METAL.ink, x + 18, y - 4, 1, 14);
+  rect(c, "#429263", x + 19, y - 4, 5, 4);
+  rect(c, "#88b77a", x + 19, y - 4, 3, 1);
 }
 
 function paintPad(c: Ctx, pad: Pad) {
@@ -791,21 +812,41 @@ function paintGrandstand(
   c.save();
   c.translate(cx, cy);
   c.rotate(turn);
+  if (track.theme === "street") {
+    // Pedestrian frontage closes the side streets where they meet the stand.
+    rect(c, "#928e7e", x0 - 3, y0 - 12, W + 6, 14);
+    rect(c, "#cbc3ac", x0 - 2, y0 - 11, W + 4, 12);
+    for (let x = x0 + 9; x < x0 + W - 8; x += 14) {
+      rect(c, METAL.steel, x, y0 - 11, 2, 3);
+      rect(c, METAL.cream, x, y0 - 11, 2, 1);
+    }
+  }
   rect(c, "#4a5f5b", x0, y0, W, D);
-  for (let y = y0 + roof + 1, row = 0; y < y0 + D - 4; y += 4, row++) {
+  for (let y = y0 + roof + 1, row = 0; y < y0 + D - 4; y += 6, row++) {
     rect(c, row % 2 ? "#5e7873" : "#54716c", x0 + 2, y, W - 4, 3);
-    for (let x = x0 + 3; x < x0 + W - 4; x += 3)
-      if (random() < 0.74) rect(c, pick(random, CROWD), x, y, 2, 2);
+    for (let x = x0 + 3; x < x0 + W - 5; x += 5)
+      if (random() < 0.78)
+        spectator(c, x, y, pick(random, CROWD), pick(random, HEADS));
   }
   for (let x = x0 + 44; x < x0 + W - 24; x += 60) {
     rect(c, "#b9bba5", x, y0 + roof, 4, D - roof);
     for (let y = y0 + roof + 2; y < y0 + D; y += 4)
       rect(c, "#a2a590", x, y, 4, 1);
   }
-  rect(c, "#c4c8c0", x0, y0, W, roof);
-  for (let x = x0 + 6; x < x0 + W; x += 10) rect(c, "#aeb3ab", x, y0, 1, roof);
-  rect(c, "#e0e3dc", x0, y0, W, 1);
-  rect(c, "#7f8681", x0, y0 + roof - 2, W, 2);
+  const livery = circuitLivery(track.id);
+  rect(c, METAL.ink, x0, y0, W, roof);
+  // Separate canopy bays with raised seams and a continuous enamel fascia.
+  for (let x = x0 + 1, bay = 0; x < x0 + W - 1; x += 40, bay++) {
+    const w = Math.min(39, x0 + W - 1 - x);
+    rect(c, bay % 2 ? "#adc0b8" : "#c5cdc0", x, y0 + 1, w, roof - 6);
+    rect(c, METAL.cream, x, y0 + 1, w, 1);
+    rect(c, METAL.steel, x, y0 + roof - 8, w, 3);
+    if (bay % 3 === 0 && w >= 20) {
+      rect(c, livery.paint, x + 2, y0 + 2, 17, 8);
+      stripes(c, x + 4, y0 + 3, livery.trim);
+    }
+  }
+  rect(c, livery.paint, x0 + 1, y0 + roof - 5, W - 2, 3);
   rect(c, "#e3e3d8", x0, y0 + D - 3, W, 2);
   rect(c, "#8b908b", x0, y0 + D - 1, W, 1);
   rect(c, "#9aa39a", x0, y0, 2, D);
@@ -987,6 +1028,14 @@ function paintCity(c: Ctx, track: Track, random: Random, reserved: Box[]) {
   for (let y = 20; y < WORLD.height; y += BLOCK.height)
     for (let x = 0; x < WORLD.width; x += 26)
       rect(c, "#a5a79f", x, y + BLOCK.street / 2 - 1, 12, 2);
+  const occupied = (x: number, y: number, w: number, h: number) =>
+    reserved.some(
+      (r) =>
+        x < r.x + r.w + 6 &&
+        x + w > r.x - 6 &&
+        y < r.y + r.h + 6 &&
+        y + h > r.y - 6,
+    );
   const free = (x: number, y: number, w: number, h: number) => {
     for (let i = 0; i <= 3; i++)
       for (let j = 0; j <= 3; j++)
@@ -994,13 +1043,7 @@ function paintCity(c: Ctx, track: Track, random: Random, reserved: Box[]) {
           nearest({ x: x + (w * i) / 3, y: y + (h * j) / 3 }).distance < clear
         )
           return false;
-    return !reserved.some(
-      (r) =>
-        x < r.x + r.w + 6 &&
-        x + w > r.x - 6 &&
-        y < r.y + r.h + 6 &&
-        y + h > r.y - 6,
-    );
+    return !occupied(x, y, w, h);
   };
   const streetTrees: Point[] = [];
   for (
@@ -1040,14 +1083,32 @@ function paintCity(c: Ctx, track: Track, random: Random, reserved: Box[]) {
       for (const qx of [x, x + hw + 6])
         for (const qy of [y, y + hh + 6]) {
           const kind = random();
-          if (!free(qx, qy, hw, hh)) plaza(c, qx, qy, hw, hh, random);
+          if (occupied(qx, qy, hw, hh)) {
+            // An entrance concourse around the stands. Benches and people
+            // only occupy the exposed paving, clear of the canopy footprint.
+            rect(c, "#bfb8a5", qx, qy, hw, hh);
+            for (let py = qy + 7; py < qy + hh - 5; py += 16) {
+              rect(c, "#b0a998", qx, py, hw, 1);
+              if (occupied(qx + 7, py, 24, 5) || random() < 0.35) continue;
+              rect(c, SHADOW, qx + 9, py + 2, 12, 3);
+              rect(c, "#896e55", qx + 7, py, 12, 3);
+              spectator(
+                c,
+                qx + 23,
+                py + 1,
+                pick(random, CROWD),
+                pick(random, HEADS),
+              );
+            }
+          } else if (!free(qx, qy, hw, hh)) plaza(c, qx, qy, hw, hh, random);
           else if (kind < 0.1) carPark(c, qx, qy, hw, hh, random);
           else if (kind < 0.18) park(c, qx, qy, hw, hh, random);
           else building(c, qx, qy, hw, hh, random);
         }
     }
   for (const t of streetTrees)
-    if (nearest(t).distance > clear) drawTree(c, t.x, t.y, 5, random);
+    if (!occupied(t.x - 5, t.y - 5, 10, 10) && nearest(t).distance > clear)
+      drawTree(c, t.x, t.y, 5, random);
 }
 
 function building(
@@ -1077,6 +1138,14 @@ function building(
     else rect(c, "#d9896a", x + Math.floor(w / 2) - 1, y, 1, h);
     rect(c, "rgba(0, 0, 0, 0.3)", x, y, w, 1);
     rect(c, "rgba(0, 0, 0, 0.3)", x, y + h - 1, w, 1);
+    // Canvas shop awnings on the street-facing eave.
+    for (let ax = x + 6; ax + 19 < x + w; ax += 29) {
+      rect(c, SHADOW, ax + 2, y + h - 3, 19, 5);
+      rect(c, METAL.ink, ax, y + h - 6, 19, 6);
+      rect(c, "#b65e49", ax + 1, y + h - 5, 17, 4);
+      for (let k = 2; k < 16; k += 6)
+        rect(c, METAL.cream, ax + k, y + h - 5, 3, 4);
+    }
     return;
   }
   // A flat roof: parapet, gravel and plant.
@@ -1136,30 +1205,25 @@ function courtyard(
   const depth = 30,
     cut = 16,
     colour = random() < 0.5 ? pick(random, TILES) : pick(random, ROOFS);
-  const ring = (inset: number, chamfer: number) => {
-    c.beginPath();
-    c.moveTo(x + inset + chamfer, y + inset);
-    c.lineTo(x + w - inset - chamfer, y + inset);
-    c.lineTo(x + w - inset, y + inset + chamfer);
-    c.lineTo(x + w - inset, y + h - inset - chamfer);
-    c.lineTo(x + w - inset - chamfer, y + h - inset);
-    c.lineTo(x + inset + chamfer, y + h - inset);
-    c.lineTo(x + inset, y + h - inset - chamfer);
-    c.lineTo(x + inset, y + inset + chamfer);
-    c.closePath();
+  const shell = (colour: string, dx: number, dy: number, inset: number) => {
+    const left = x + dx + inset,
+      top = y + dy + inset;
+    const right = x + dx + w - inset,
+      bottom = y + dy + h - inset;
+    pixelPolygon(c, colour, [
+      { x: left + cut, y: top },
+      { x: right - cut, y: top },
+      { x: right, y: top + cut },
+      { x: right, y: bottom - cut },
+      { x: right - cut, y: bottom },
+      { x: left + cut, y: bottom },
+      { x: left, y: bottom - cut },
+      { x: left, y: top + cut },
+    ]);
   };
-  c.save();
-  c.translate(8, 10);
-  ring(0, cut);
-  c.fillStyle = "rgba(22, 30, 30, 0.35)";
-  c.fill();
-  c.restore();
-  ring(0, cut);
-  c.fillStyle = "#5e6461";
-  c.fill();
-  ring(1, cut);
-  c.fillStyle = colour;
-  c.fill();
+  shell(SHADOW, 8, 10, 0);
+  shell(METAL.steel, 0, 0, 0);
+  shell(colour, 0, 0, 1);
   // The inner courtyard, with the shade of the building falling into it.
   const ix = x + depth,
     iy = y + depth,
@@ -1276,21 +1340,13 @@ function plaza(
       }
   } else if (kind < 0.72) {
     // Café tables under umbrellas.
-    const colours = pick(random, [
-      ["#bd4c42", "#edf0da"],
-      ["#4b63d6", "#edf0da"],
-      ["#54716c", "#e3c66a"],
-    ]);
+    const colour = pick(random, ["#bd5d46", "#557578", "#bd935b"]);
     for (let px = x + 12; px < x + w - 8; px += 18)
       for (let py = y + 12; py < y + h - 8; py += 18) {
         if (random() < 0.25) continue;
-        disc(c, SHADOW, px + 2, py + 3, 6);
-        disc(c, colours[0], px, py, 6);
-        for (let k = 0; k < 4; k++) {
-          const a = (k / 4) * Math.PI * 2 + 0.4;
-          rect(c, colours[1], px + Math.cos(a) * 3, py + Math.sin(a) * 3, 2, 2);
-        }
-        rect(c, "#3a3a36", px, py, 1, 1);
+        rect(c, METAL.steel, px - 6, py - 5, 3, 3);
+        rect(c, "#916c50", px + 4, py + 4, 3, 3);
+        parasol(c, px, py, colour);
       }
   } else {
     // A planted bed with a couple of trees and benches round it.

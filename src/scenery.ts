@@ -4,6 +4,16 @@
 // Tiled map) and are pictures only: nothing here touches the physics.
 // Keep every item clear of the walls (src/track.test.mjs checks it).
 import {
+  circuitLivery,
+  drawTyre,
+  HEADS,
+  METAL,
+  parasol,
+  spectator,
+  stripes,
+  type Livery,
+} from "./propArt";
+import {
   CAR_COLOURS,
   CROWD,
   SHADOW,
@@ -37,25 +47,20 @@ type Item = Required<SceneryItem>;
 
 const PAINTS = ["#bd4c42", "#4b63d6", "#e3c66a", "#54716c", "#f08a3c"];
 const CONTAINERS = [
-  "#bd4c42",
-  "#4b63d6",
-  "#e3c66a",
-  "#54716c",
-  "#f08a3c",
-  "#e7e4ca",
-  "#3f6c8f",
-  "#8a5a44",
+  "#a85a42",
+  "#617d87",
+  "#c49b56",
+  "#56746c",
+  "#b87749",
+  "#c7be9e",
+  "#506679",
+  "#8a5e4c",
 ];
 
 const rock = (c: Ctx, x: number, y: number) => {
   rect(c, SHADOW, x - 2, y, 8, 5);
   rect(c, "#8f958c", x - 3, y - 2, 7, 5);
   rect(c, "#b4b9ae", x - 2, y - 2, 3, 2);
-};
-const tyres = (c: Ctx, x: number, y: number) => {
-  disc(c, "#1f2626", x, y, 3.5);
-  disc(c, "#3a4444", x, y, 2.5);
-  disc(c, "#151b1b", x, y, 1);
 };
 /** A striped marquee seen from above. */
 const marquee = (
@@ -66,11 +71,30 @@ const marquee = (
   h: number,
   colour: string,
 ) => {
-  rect(c, SHADOW, x + 5, y + 6, w, h);
-  rect(c, "#edf0da", x, y, w, h);
-  for (let sx = 0; sx < w; sx += 12) rect(c, colour, x + sx, y, 6, h);
-  rect(c, "rgba(0, 0, 0, 0.14)", x, y + h / 2, w, h / 2);
-  rect(c, "rgba(0, 0, 0, 0.3)", x, y + h / 2 - 1, w, 2);
+  rect(c, SHADOW, x + 4, y + 5, w, h);
+  rect(c, METAL.ink, x, y, w, h);
+  rect(c, METAL.cream, x + 1, y + 1, w - 2, h - 3);
+  for (let sx = 1; sx < w - 1; sx += 12)
+    rect(c, colour, x + sx, y + 1, Math.min(6, w - 1 - sx), h - 3);
+  const mid = Math.floor(h / 2);
+  rect(c, "rgba(39,45,48,0.22)", x + 1, y + mid, w - 2, h - mid - 2);
+  // Hip seams converge at a short ridge between the two king poles.
+  for (const side of [-1, 1]) {
+    const edge = side < 0 ? x + 1 : x + w - 2;
+    const ridge = edge - side * Math.floor(h / 3);
+    pixelLine(c, "#c4bca4", edge, y + 1, ridge, y + mid);
+    pixelLine(c, "#8e8879", edge, y + h - 3, ridge, y + mid);
+  }
+  rect(
+    c,
+    METAL.cream,
+    x + Math.floor(h / 3),
+    y + mid - 1,
+    w - 2 * Math.floor(h / 3),
+    1,
+  );
+  for (let sx = 1; sx < w - 1; sx += 6)
+    rect(c, colour, x + sx, y + h - 2, 3, 2);
 };
 /** Concrete hard standing with faint stains. */
 const yard = (
@@ -84,7 +108,10 @@ const yard = (
 ) => {
   rect(c, "#6d716c", x - 2, y - 2, w + 4, h + 4);
   rect(c, colour, x, y, w, h);
-  for (let i = 0; i < (w * h) / 50; i++)
+  // Expansion joints tie the industrial lots to their service aprons.
+  for (let sx = 46; sx < w; sx += 48) rect(c, "#7d837c", x + sx, y, 1, h);
+  for (let sy = 34; sy < h; sy += 36) rect(c, "#7d837c", x, y + sy, w, 1);
+  for (let i = 0; i < (w * h) / 110; i++)
     rect(
       c,
       pick(random, ["#878a83", "#979a93", "#8a8d86"]),
@@ -115,7 +142,32 @@ const tallShadow = (
     disc(c, "rgba(22, 34, 30, 0.07)", x + t * 0.7, y + t, r);
 };
 
-const painters: Record<string, (c: Ctx, item: Item, random: Random) => void> = {
+const painters: Record<
+  string,
+  (c: Ctx, item: Item, random: Random, livery: Livery) => void
+> = {
+  access(c, { x, y, w, h }, _, livery) {
+    const across = w >= h;
+    rect(c, METAL.steel, x, y, w, h);
+    rect(
+      c,
+      "#b3ae96",
+      x + (across ? 0 : 1),
+      y + (across ? 1 : 0),
+      w - (across ? 0 : 2),
+      h - (across ? 2 : 0),
+    );
+    const length = across ? w : h;
+    for (let t = 4; t < length - 4; t += 9)
+      rect(
+        c,
+        livery.shade,
+        x + (across ? t : w / 2),
+        y + (across ? h / 2 : t),
+        across ? 4 : 1,
+        across ? 1 : 4,
+      );
+  },
   lake(c, { x, y, w, h }, random) {
     const cx = x + w / 2,
       cy = y + h / 2,
@@ -266,8 +318,11 @@ const painters: Record<string, (c: Ctx, item: Item, random: Random) => void> = {
               : [x, y + along - 2 * w - h];
       drawTree(c, tx, ty, 4 + random() * 3, random);
     }
-    // A gap in the hedge for the gate.
-    rect(c, "#a89b75", x + Math.round(w / 2) - 8, y + h - 5, 16, 5);
+    const gate = x + Math.round(w / 2) - 8;
+    rect(c, "#a89b75", gate, y + h - 8, 16, 8);
+    rect(c, "#715e49", gate - 2, y + h - 5, 3, 5);
+    rect(c, "#715e49", gate + 15, y + h - 5, 3, 5);
+    pixelLine(c, "#b4a682", gate, y + h - 3, gate + 3, y + h - 9, 2);
   },
   barn(c, { x, y }) {
     blob(c, "#a89b75", x + 70, y + 52, 96, 60, 4);
@@ -276,11 +331,22 @@ const painters: Record<string, (c: Ctx, item: Item, random: Random) => void> = {
     rect(c, "rgba(0, 0, 0, 0.16)", x, y + 25, 84, 25);
     rect(c, "#d9d6bc", x, y + 24, 84, 2);
     for (let px = 12; px < 84; px += 12) rect(c, "#8f3c33", x + px, y, 1, 50);
+    // Exposed timber doors open onto a pair of worn loading tracks.
+    rect(c, "#68483d", x + 2, y + 46, 80, 5);
+    rect(c, "#483f36", x + 35, y + 46, 18, 5);
+    rect(c, METAL.cream, x + 33, y + 44, 22, 2);
+    for (const dx of [36, 48]) rect(c, "#93896d", x + dx, y + 51, 3, 27);
     // The farmhouse.
     rect(c, SHADOW, x + 106, y + 14, 44, 36);
     rect(c, "#b9bba5", x + 100, y + 6, 44, 36);
     rect(c, "rgba(0, 0, 0, 0.13)", x + 122, y + 6, 22, 36);
     rect(c, "#7a5a3c", x + 108, y + 10, 6, 6);
+    // A timber gate joins the farmhouse and the bale yard.
+    rect(c, "#715e49", x + 93, y + 53, 59, 2);
+    for (let dx = 93; dx <= 152; dx += 14) {
+      rect(c, "#564b3f", x + dx, y + 51, 3, 5);
+      rect(c, "#c0aa7c", x + dx, y + 51, 2, 1);
+    }
     // Two silos.
     for (const sx of [14, 44]) {
       disc(c, SHADOW, x + sx + 5, y + 82, 13);
@@ -293,7 +359,7 @@ const painters: Record<string, (c: Ctx, item: Item, random: Random) => void> = {
       disc(c, "#c2a850", x + 100 + i * 11, y + 68, 3);
     }
   },
-  paddock(c, { x, y, w, h }, random) {
+  paddock(c, { x, y, w, h }, random, livery) {
     rect(c, "#4c5352", x - 3, y - 3, w + 6, h + 6);
     rect(c, "#606665", x, y, w, h);
     for (let i = 0; i < (w * h) / 60; i++)
@@ -315,21 +381,30 @@ const painters: Record<string, (c: Ctx, item: Item, random: Random) => void> = {
       rect(c, "#d9dad2", gx, y + 6, bay - 4, 34);
       rect(c, colour, gx, y + 6, bay - 4, 8);
       rect(c, "rgba(0, 0, 0, 0.12)", gx, y + 24, bay - 4, 16);
-      rect(c, "#858a86", gx + 6, y + 18, 10, 7);
+      for (let sx = 4; sx < bay - 6; sx += 9)
+        rect(c, "#b5bcb3", gx + sx, y + 15, 1, 19);
+      rect(c, METAL.steel, gx + 6, y + 18, 10, 7);
+      rect(c, METAL.rim, gx + 7, y + 19, 8, 1);
+      rect(c, METAL.rim, gx + 7, y + 21, 8, 1);
+      rect(c, colour, gx, y + 35, bay - 4, 3);
       rect(c, "#2e3436", gx + 4, y + 40, bay - 12, 3);
-      c.strokeStyle = "#c9ccc6";
-      c.lineWidth = 1;
-      c.strokeRect(gx + 8.5, y + 50.5, 24, 30);
+      stripes(c, gx + 24, y + 7, METAL.cream);
+      rect(c, METAL.cream, gx + 8, y + 50, 25, 1);
+      rect(c, METAL.cream, gx + 8, y + 50, 1, 30);
+      rect(c, METAL.cream, gx + 32, y + 50, 1, 30);
+      rect(c, colour, gx + 8, y + 80, 25, 2);
       if (random() < 0.6) {
         // A kart on its box.
         rect(c, "#1f2626", gx + 13, y + 56, 15, 4);
         rect(c, "#1f2626", gx + 13, y + 71, 15, 4);
         rect(c, colour, gx + 16, y + 54, 9, 22);
-        rect(c, "#1f2a2a", gx + 18, y + 63, 5, 5);
+        rect(c, "#1f2a2a", gx + 18, y + 63, 5, 6);
+        rect(c, METAL.cream, gx + 18, y + 55, 4, 5);
+        rect(c, METAL.rim, gx + 13, y + 74, 15, 2);
       } else {
-        tyres(c, gx + 16, y + 60);
-        tyres(c, gx + 24, y + 60);
-        tyres(c, gx + 20, y + 68);
+        drawTyre(c, gx + 16, y + 60);
+        drawTyre(c, gx + 24, y + 60);
+        drawTyre(c, gx + 20, y + 68);
       }
     }
     // Transporters parked along the bottom.
@@ -339,16 +414,24 @@ const painters: Record<string, (c: Ctx, item: Item, random: Random) => void> = {
       rect(c, SHADOW, tx + 4, ty + 5, 84, 22);
       rect(c, "#edf0da", tx, ty, 64, 22);
       rect(c, colour, tx, ty + 8, 64, 6);
+      rect(c, "#939e96", tx, ty + 20, 64, 2);
+      rect(c, "#495d60", tx + 63, ty + 7, 6, 8);
+      for (let k = 8; k < 60; k += 16) rect(c, "#c7cac0", tx + k, ty + 1, 1, 6);
+      stripes(c, tx + 8, ty + 8, METAL.cream);
       rect(c, colour, tx + 66, ty + 2, 18, 18);
       rect(c, "#1f2a2a", tx + 77, ty + 4, 5, 14);
     }
+    // The access lane continues out of the paddock towards the marquees.
+    rect(c, livery.trim, x, y + h - 58, w, 1);
+    for (let dx = 4; dx < w - 9; dx += 28)
+      rect(c, METAL.cream, x + dx, y + h - 52, 9, 1);
     // Cones marking the lane between the two rows.
     for (let cx = x + 20; cx < x + w - 10; cx += 40) {
       rect(c, "#f08a3c", cx, y + h - 46, 3, 3);
       rect(c, "#edf0da", cx + 1, y + h - 45, 1, 1);
     }
   },
-  marquees(c, { x, y, w, h }, random) {
+  marquees(c, { x, y, w, h }, random, livery) {
     rect(c, "#7a8a52", x, y, w, h);
     const tw = 50,
       th = 36;
@@ -356,6 +439,10 @@ const painters: Record<string, (c: Ctx, item: Item, random: Random) => void> = {
       down = Math.max(1, Math.floor((h + 14) / (th + 14)));
     const gx = (w - across * tw) / (across + 1),
       gy = (h - down * th) / (down + 1);
+    // Gravel footways between tents meet at a common entrance along the west edge.
+    rect(c, "#a7a083", x + 1, y + 2, 4, h - 4);
+    for (let j = 1; j < down; j++)
+      rect(c, "#b3ae96", x + 1, y + j * (th + gy) + gy / 2 - 2, w - 2, 4);
     for (let i = 0; i < across; i++)
       for (let j = 0; j < down; j++)
         marquee(
@@ -364,7 +451,7 @@ const painters: Record<string, (c: Ctx, item: Item, random: Random) => void> = {
           y + gy + j * (th + gy),
           tw,
           th,
-          PAINTS[(i + j * 2) % PAINTS.length],
+          (i + j) % 3 === 0 ? livery.trim : livery.paint,
         );
     for (let i = 0; i < (w * h) / 700; i++) {
       const px = x + random() * w,
@@ -372,8 +459,7 @@ const painters: Record<string, (c: Ctx, item: Item, random: Random) => void> = {
       const lx = (px - x - gx) % (tw + gx),
         ly = (py - y - gy) % (th + gy);
       if (lx > -3 && lx < tw + 6 && ly > -3 && ly < th + 8) continue;
-      rect(c, SHADOW, px + 1, py + 1, 2, 2);
-      rect(c, pick(random, CROWD), px, py, 2, 2);
+      spectator(c, px, py, pick(random, CROWD), pick(random, HEADS));
     }
   },
   carpark(c, { x, y, w, h }, random) {
@@ -437,10 +523,10 @@ const painters: Record<string, (c: Ctx, item: Item, random: Random) => void> = {
     rect(c, "#edf0da", x - 9, y - 11, 4, 22);
     rect(c, "#edf0da", x + 5, y - 11, 4, 22);
     rect(c, "#edf0da", x - 9, y - 2, 18, 4);
-    // The medical tent beside it.
-    rect(c, SHADOW, x + 55, y - 14, 36, 36);
-    rect(c, "#edf0da", x + 50, y - 20, 36, 36);
-    rect(c, "rgba(0, 0, 0, 0.12)", x + 68, y - 20, 18, 36);
+    // A paved stretcher route leads from the pad to the medical marquee.
+    rect(c, "#a5a895", x + 33, y - 5, 20, 10);
+    rect(c, METAL.cream, x + 35, y - 5, 15, 1);
+    marquee(c, x + 50, y - 20, 36, 36, "#d5d9c9");
     rect(c, "#bd4c42", x + 65, y - 12, 6, 20);
     rect(c, "#bd4c42", x + 58, y - 5, 20, 6);
     // A windsock on a pole.
@@ -480,20 +566,16 @@ const painters: Record<string, (c: Ctx, item: Item, random: Random) => void> = {
       for (let k = 0; k < 14; k += 4)
         rect(c, "rgba(255, 255, 255, 0.35)", bx + k, by, 2, 9);
     }
-    for (let py = y + 3; py < y + h - 3; py += 5)
-      for (let px = x + 2; px < x + w - 3; px += 3)
+    for (let py = y + 3; py < y + h - 5; py += 7)
+      for (let px = x + 2; px < x + w - 5; px += 6)
         if (random() < 0.42) {
-          rect(c, SHADOW, px + 1, py + 1, 2, 2);
-          rect(c, pick(random, CROWD), px, py, 2, 2);
-          if (random() < 0.5) rect(c, "#d9a07a", px, py, 1, 1);
+          spectator(c, px, py, pick(random, CROWD), pick(random, HEADS));
         }
     for (let i = 0; i < (w * h) / 2600; i++) {
       const ux = x + 8 + random() * (w - 16),
         uy = y + 8 + random() * (h - 16),
         colour = pick(random, ["#bd4c42", "#4b63d6", "#e3c66a", "#edf0da"]);
-      disc(c, SHADOW, ux + 2, uy + 3, 5);
-      disc(c, colour, ux, uy, 5);
-      disc(c, "rgba(255, 255, 255, 0.35)", ux - 1, uy - 1, 2);
+      parasol(c, ux, uy, colour);
     }
   },
   tower(c, { x, y }) {
@@ -601,11 +683,15 @@ const painters: Record<string, (c: Ctx, item: Item, random: Random) => void> = {
           4 + k * 1.6,
         );
     }
-    // Pipes from the hall to the furnace house.
+    // Three manifolds run along the service wall and turn into the furnace.
     for (let k = 0; k < 3; k++) {
-      rect(c, "#8f958c", bx + 20 + k * 14, by + bh, 3, fy - by - bh + 10);
-      rect(c, "#b4b9ae", bx + 20 + k * 14, by + bh, 1, fy - by - bh + 10);
+      const start = bx + 20 + k * 14,
+        py = by + bh + 4 + 4 * k;
+      rect(c, METAL.steel, start, by + bh, 3, py - by - bh + 3);
+      rect(c, METAL.steel, start, py, fx - start + 1, 3);
+      rect(c, METAL.rim, start + 1, py, fx - start, 1);
     }
+    stripes(c, fx + 4, fy + fh - 13, METAL.cream);
     // Stacks of cast ingots and a forklift in the yard.
     const sy = by + bh + 14;
     for (let ix = bx + 70; ix < fx - 30; ix += 26)
@@ -631,36 +717,32 @@ const painters: Record<string, (c: Ctx, item: Item, random: Random) => void> = {
       [cw, ch] = vertical ? [11, 30] : [30, 11];
     const stepX = vertical ? 15 : 33,
       stepY = vertical ? 33 : 15;
-    for (let ry = y + 8; ry + ch < y + h - 6; ry += stepY)
+    for (let ry = y + 7; ry + ch < y + h - 18; ry += stepY)
       for (let rx = x + 8; rx + cw < x + w - 6; rx += stepX) {
         if (random() < 0.12) continue;
         const colour = pick(random, CONTAINERS),
           high = random() < 0.4;
         rect(c, SHADOW, rx + (high ? 5 : 3), ry + (high ? 6 : 3), cw, ch);
-        rect(c, colour, rx, ry, cw, ch);
-        if (vertical)
-          for (let k = 2; k < ch; k += 3)
-            rect(c, "rgba(0, 0, 0, 0.18)", rx, ry + k, cw, 1);
-        else
-          for (let k = 2; k < cw; k += 3)
-            rect(c, "rgba(0, 0, 0, 0.18)", rx + k, ry, 1, ch);
-        rect(
-          c,
-          "rgba(255, 255, 255, 0.25)",
-          rx,
-          ry,
-          vertical ? cw : 1,
-          vertical ? 1 : ch,
-        );
-        rect(
-          c,
-          "rgba(0, 0, 0, 0.3)",
-          vertical ? rx : rx + cw - 2,
-          vertical ? ry + ch - 2 : ry,
-          vertical ? cw : 2,
-          vertical ? 2 : ch,
-        );
+        rect(c, METAL.ink, rx, ry, cw, ch);
+        rect(c, colour, rx + 1, ry + 1, cw - 2, ch - 2);
+        const length = vertical ? ch : cw;
+        for (let k = 4; k < length - 3; k += 4)
+          rect(
+            c,
+            "rgba(32,43,43,0.22)",
+            rx + (vertical ? 2 : k),
+            ry + (vertical ? k : 2),
+            vertical ? cw - 4 : 1,
+            vertical ? 1 : ch - 4,
+          );
+        rect(c, "rgba(248,232,197,0.50)", rx + 1, ry + 1, cw - 2, 1);
+        rect(c, METAL.cream, rx + 2, ry + 3, vertical ? 3 : 4, 2);
+        rect(c, METAL.steel, rx + cw - 3, ry + ch - 4, 2, 2);
       }
+    // A clear service aisle along the lower edge of the stacks.
+    rect(c, "#777e78", x + 1, y + h - 18, w - 2, 15);
+    for (let t = 5; t < w - 9; t += 20)
+      rect(c, METAL.cream, x + t, y + h - 11, 7, 1);
     // A gantry crane straddling the rows.
     if (vertical) {
       const gy = y + 20 + random() * (h - 60);
@@ -669,6 +751,10 @@ const painters: Record<string, (c: Ctx, item: Item, random: Random) => void> = {
       rect(c, "#c9a948", x + 4, gy + 4, w - 8, 2);
       rect(c, "#2e3436", x + 4, gy - 3, 5, 12);
       rect(c, "#2e3436", x + w - 9, gy - 3, 5, 12);
+      for (let t = 12; t < w - 16; t += 8)
+        pixelLine(c, "#967345", x + t, gy + 4, x + t + 4, gy);
+      rect(c, METAL.ink, x + w / 2, gy - 2, 9, 10);
+      rect(c, "#8ba9a6", x + w / 2 + 2, gy, 5, 4);
     } else {
       const gx = x + 20 + random() * (w - 60);
       rect(c, SHADOW, gx + 8, y + 6, 8, h - 8);
@@ -676,6 +762,10 @@ const painters: Record<string, (c: Ctx, item: Item, random: Random) => void> = {
       rect(c, "#c9a948", gx + 4, y + 4, 2, h - 8);
       rect(c, "#2e3436", gx - 3, y + 4, 12, 5);
       rect(c, "#2e3436", gx - 3, y + h - 9, 12, 5);
+      for (let t = 12; t < h - 16; t += 8)
+        pixelLine(c, "#967345", gx, y + t + 4, gx + 4, y + t);
+      rect(c, METAL.ink, gx - 2, y + h / 2, 10, 9);
+      rect(c, "#8ba9a6", gx, y + h / 2 + 1, 5, 4);
     }
   },
   /** Round storage tanks in a bunded compound, joined by pipes. */
@@ -724,9 +814,9 @@ const painters: Record<string, (c: Ctx, item: Item, random: Random) => void> = {
       length = along ? w : h,
       depth = along ? h : w;
     c.save();
-    c.translate(x, y);
+    c.translate(Math.round(x), Math.round(y));
     if (!along) {
-      c.translate(w, 0);
+      c.translate(Math.round(w), 0);
       c.rotate(Math.PI / 2);
     }
     rect(c, "#7f7a70", 0, 0, length, depth);
@@ -837,7 +927,7 @@ const painters: Record<string, (c: Ctx, item: Item, random: Random) => void> = {
         rect(c, light ? colours[3] : colours[0], px, py, 1, 1);
       }
       c.save();
-      c.translate(from.x, from.y);
+      c.translate(Math.round(from.x), Math.round(from.y));
       c.rotate(angle);
       rect(c, SHADOW, 3, 2, length, 6);
       rect(c, "#4d5352", 0, -3, length, 6);
@@ -914,13 +1004,17 @@ export const soft = (type: string) =>
   ["wood", "rocks", "flowers"].includes(type);
 
 /** Paints a track's decorations and returns the ground they cover. */
-export function paintScenery(c: Ctx, items: SceneryItem[]) {
+export function paintScenery(
+  c: Ctx,
+  items: SceneryItem[],
+  livery = circuitLivery(""),
+) {
   const random = rng(4127);
   const boxes: Box[] = [];
   for (const item of items) {
     const paint = painters[item.type];
     if (!paint) continue;
-    paint(c, { w: 0, h: 0, crop: "", ...item }, random);
+    paint(c, { w: 0, h: 0, crop: "", ...item }, random, livery);
     if (!soft(item.type)) boxes.push(sceneryBox(item));
   }
   return boxes;

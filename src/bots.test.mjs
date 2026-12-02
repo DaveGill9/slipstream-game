@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import Matter from 'matter-js';
-import { Simulation, BOOST } from './simulation.ts';
+import { measureField } from '../scripts/bot-baseline.mjs';
+import { Simulation } from './simulation.ts';
 import { tracks } from './track.ts';
 import { racingLine, AI } from './bots.ts';
 
@@ -46,48 +47,13 @@ test('a field of bots races: passes, boost pads, drift boosts, and the walls lef
     drifts = 0,
     hardWalls = 0;
   for (const track of Object.values(tracks)) {
-    const s = new Simulation(8, new Set(), track, 3);
-    Matter.Events.on(s.engine, 'collisionStart', (e) => {
-      for (const p of e.pairs) {
-        if (p.bodyA.label !== 'wall' && p.bodyB.label !== 'wall') continue;
-        const a = p.bodyA.parent,
-          b = p.bodyB.parent,
-          n = p.collision.normal;
-        if (Math.abs((a.velocity.x - b.velocity.x) * n.x + (a.velocity.y - b.velocity.y) * n.y) > 2) hardWalls++;
-      }
-    });
-    const boost = s.karts.map(() => 0);
-    // A pass: getting ahead of a kart and staying there for two seconds.
-    const ahead = new Map(),
-      since = new Map();
-    for (let step = 0; step < 60 * 200 && !s.karts.every((k) => k.finish); step++) {
-      s.step(idle);
-      for (const k of s.karts) {
-        if (k.boost > boost[k.id] + 0.05) k.boost > BOOST.pad - 0.02 ? pads++ : drifts++;
-        boost[k.id] = k.boost;
-      }
-      if (step % 15) continue;
-      const rank = new Map(s.positions().map((k, i) => [k.id, i]));
-      for (const a of s.karts)
-        for (const b of s.karts) {
-          if (a.id >= b.id || a.finish || b.finish) continue;
-          const key = `${a.id}:${b.id}`,
-            now = rank.get(a.id) < rank.get(b.id);
-          if (!ahead.has(key) || now === ahead.get(key)) {
-            ahead.set(key, now);
-            since.delete(key);
-          } else if (step - (since.get(key) ?? (since.set(key, step), step)) >= 120) {
-            ahead.set(key, now);
-            since.delete(key);
-            if (s.karts.every((k) => k.lap >= 1)) passes++;
-          }
-        }
-    }
-    for (const k of s.karts) {
-      assert.ok(k.finish > 0, `${track.id} bot ${k.id} did not finish`);
-      assert.equal(k.resetCount, 0, `${track.id} bot ${k.id} had to be reset`);
-    }
-    s.destroy();
+    const field = measureField(track, 'normal');
+    assert.equal(field.finished, 8, `${track.id}: some bots did not finish`);
+    assert.equal(field.resets, 0, `${track.id}: a bot had to be reset`);
+    passes += field.passes;
+    pads += field.pads;
+    drifts += field.drifts;
+    hardWalls += field.hardWalls;
   }
   assert.ok(passes >= 15, `only ${passes} passes`);
   assert.ok(pads >= 60, `only ${pads} boost pads taken`);

@@ -10,7 +10,7 @@
   "tileheight": 16,
   "infinite": false,
   "nextlayerid": 5,
-  "nextobjectid": 23,
+  "nextobjectid": 25,
   "layers": [
     {
       "id": 1,
@@ -296,6 +296,28 @@
       "y": 0,
       "draworder": "topdown",
       "objects": [
+        {
+          "id": 24,
+          "name": "Service lane",
+          "type": "access",
+          "rotation": 0,
+          "visible": true,
+          "x": 1050,
+          "y": 199,
+          "width": 14,
+          "height": 38
+        },
+        {
+          "id": 23,
+          "name": "Service lane",
+          "type": "access",
+          "rotation": 0,
+          "visible": true,
+          "x": 958,
+          "y": 182,
+          "width": 34,
+          "height": 14
+        },
         {
           "id": 6,
           "name": "rail",
