@@ -69,9 +69,10 @@ export class GameAudio {
     if (!this.ctx) return;
     const t = this.ctx.currentTime;
     this.master.gain.setTargetAtTime(this.settings.muted ? 0 : 1, t, 0.02);
-    // Squared so the slider feels even to the ear.
+    // Squared so the slider feels even to the ear. The music is mastered
+    // loud, so even 100% sits well under the effects.
     this.musicGain.gain.setTargetAtTime(
-      this.settings.music ** 2 * 0.7,
+      this.settings.music ** 2 * 0.3,
       t,
       0.02,
     );

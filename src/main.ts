@@ -145,6 +145,31 @@ const names = [
 // quickly a correction is blended away.
 const MAX_REPLAY_STEPS = 20;
 const SMOOTHING_MS = 150;
+/**
+ * The moving background behind the menus and the online lobby: computer
+ * karts lap a circuit while the camera glides along with them. In the garage
+ * (and before joining a room) it fades over to the next circuit every `stay`
+ * seconds; in a room it stays on the host's circuit. It is kept cheap: fewer
+ * karts than a race, no skid marks and no HUD updates.
+ */
+const ATTRACT = {
+  karts: 6,
+  /** Seconds on each circuit before fading to the next. */
+  stay: 28,
+  /** Seconds before the camera looks for another kart nearby to follow. */
+  switchKart: 9,
+  /** Fade out and fade in, ms each. */
+  fade: 700,
+  /** How slowly the camera catches up, in ms. */
+  ease: 450,
+  /** The kart is framed this share of the screen back from the middle, so
+   * it is not hidden behind the menu and the road ahead fills the screen. */
+  aside: 0.3,
+  /** A kart further away than this is never picked: no sweeps across the map. */
+  reach: 700,
+  /** Fade colour: the menus' dark green. */
+  colour: [18, 45, 41] as const,
+};
 // Every screen shows the same height of track, so nobody gets a closer or
 // wider view than anyone else. The old whole-number zoom jumped between
 // steps: a window just under 1440 px tall saw 20% more track than one just
@@ -228,6 +253,17 @@ class Race extends Phaser.Scene {
   options: Options = loadOptions();
   trackImage!: Phaser.GameObjects.Image;
   deck?: Phaser.GameObjects.Image;
+  /** The menu background's simulation (see ATTRACT), once one is made. */
+  attractSim?: Simulation;
+  /** The background kart the camera follows, and since when (sim time). */
+  followKart = 0;
+  followSince = 0;
+  /** The background camera: smoothed kart velocity and unrounded scroll. */
+  attractCam = { vx: 0, vy: 0, x: 0, y: 0 };
+  /** The circuit a menu background is fading over to. */
+  fadeTarget?: { track: Track; easy: boolean };
+  /** The fade out has finished: swap circuits on the next frame. */
+  swapReady = false;
   constructor() {
     super("Race");
   }
@@ -246,12 +282,13 @@ class Race extends Phaser.Scene {
       this.add.graphics().setDepth(7.5),
     ];
     this.makeKarts();
-    this.setTrack(this.soloTrack, true, this.options.easy);
+    // The garage opens on the chosen circuit, without easy mode's rails.
+    this.setTrack(this.soloTrack, true, false);
     this.sprites = colors.map((_, id) =>
       this.add
         .image(0, 0, `kart-${id}`)
         .setDepth(5)
-        .setVisible(id < this.soloKarts),
+        .setVisible(id < this.sim.karts.length),
     );
     this.cameras.main.setRoundPixels(true);
     this.keys = this.input.keyboard!.addKeys(
@@ -314,9 +351,15 @@ class Race extends Phaser.Scene {
       track.theme === "street" ? "#8e908a" : "#6e834c",
     );
     this.sim?.destroy();
-    this.sim = this.soloSim();
-    const grid = track.gridPosition(0);
-    this.cameras.main.centerOn(grid.x, grid.y);
+    if (this.attracting) {
+      this.sim = this.attractSimulation();
+      this.followAttract(0, true);
+    } else {
+      this.sim = this.soloSim();
+      const grid = track.gridPosition(0);
+      this.cameras.main.centerOn(grid.x, grid.y);
+    }
+    this.sprites.forEach((s, i) => s.setVisible(i < this.sim.karts.length));
     try {
       this.records = readRecords(localStorage, this.recordId);
     } catch {
@@ -336,6 +379,166 @@ class Race extends Phaser.Scene {
       false,
       this.easy,
     );
+  }
+  /** Whether the moving menu background is showing (see ATTRACT). */
+  get attracting() {
+    return this.state === "garage" || this.state === "lobby";
+  }
+  /** The background tours the circuits until a room's host has picked one. */
+  get touring() {
+    return (
+      this.state === "garage" || (this.state === "lobby" && !this.roomState)
+    );
+  }
+  /** Computer karts only, spread round the lap in pairs and already
+   * rolling, so wherever the camera is there is some racing to watch. */
+  attractSimulation() {
+    const { atDistance, segmentAt, startDistance, totalLength } = this.track;
+    const sim = new Simulation(
+      ATTRACT.karts,
+      new Set(),
+      this.track,
+      Infinity,
+      false,
+      this.easy,
+    );
+    const pairs = Math.ceil(ATTRACT.karts / 2);
+    for (const k of sim.karts) {
+      const s =
+          startDistance +
+          200 +
+          (Math.floor(k.id / 2) * totalLength) / pairs -
+          (k.id % 2) * 40,
+        a = atDistance(s - 5),
+        b = atDistance(s + 5),
+        heading = Math.atan2(b.y - a.y, b.x - a.x),
+        side = k.id % 2 ? 12 : -12,
+        p = {
+          x: (a.x + b.x) / 2 - Math.sin(heading) * side,
+          y: (a.y + b.y) / 2 + Math.cos(heading) * side,
+        };
+      Matter.Body.setPosition(k.body, p);
+      Matter.Body.setAngle(k.body, heading);
+      Matter.Body.setVelocity(k.body, {
+        x: Math.cos(heading) * 5,
+        y: Math.sin(heading) * 5,
+      });
+      k.previousPosition = { ...p };
+      sim.locate(k, segmentAt(s));
+    }
+    this.attractSim = sim;
+    this.accumulator = 0;
+    return sim;
+  }
+  /** Runs the menu background for one frame: physics at the usual 60 Hz,
+   * the next circuit when it is time, and the camera. */
+  runAttract(delta: number) {
+    if (this.swapReady) {
+      this.swapReady = false;
+      const target = this.fadeTarget;
+      this.fadeTarget = undefined;
+      if (target) this.setTrack(target.track, true, target.easy);
+      this.cameras.main.fadeIn(ATTRACT.fade, ...ATTRACT.colour);
+    }
+    // Back from a race or the podium: start the background afresh.
+    if (this.sim !== this.attractSim) {
+      this.sim.destroy();
+      this.sim = this.attractSimulation();
+      this.sprites.forEach((s, i) => s.setVisible(i < this.sim.karts.length));
+      this.marks.clear();
+      this.fitCamera();
+      this.followAttract(0, true);
+    }
+    this.accumulator += Math.min(delta, 100);
+    const idle = { throttle: 0, steer: 0, drift: false };
+    while (this.accumulator >= 1000 / 60) {
+      this.sim.step(idle);
+      this.accumulator -= 1000 / 60;
+    }
+    if (this.touring && trackIds.length > 1 && this.sim.time > ATTRACT.stay) {
+      const next =
+        trackIds[(trackIds.indexOf(this.track.id) + 1) % trackIds.length];
+      this.showTrack(tracks[next], false);
+    }
+    this.followAttract(delta);
+  }
+  /** The background camera glides along just ahead of one kart. Every so
+   * often it moves on to another kart already close by. */
+  followAttract(delta: number, snap = false) {
+    const cam = this.cameras.main,
+      karts = this.sim.karts,
+      c = this.attractCam;
+    if (snap) {
+      this.followKart = 0;
+      this.followSince = this.sim.time;
+    } else if (this.sim.time - this.followSince > ATTRACT.switchKart) {
+      this.followSince = this.sim.time;
+      const mid = { x: c.x + cam.width / 2, y: c.y + cam.height / 2 };
+      let best = -1,
+        nearest = ATTRACT.reach;
+      for (const k of karts) {
+        if (k.id === this.followKart || k.resetRemaining) continue;
+        const d = Math.hypot(
+          k.body.position.x - mid.x,
+          k.body.position.y - mid.y,
+        );
+        if (d < nearest) [best, nearest] = [k.id, d];
+      }
+      if (best >= 0) this.followKart = best;
+    }
+    const k = karts[this.followKart] ?? karts[0];
+    if (!k) return;
+    const dt = Math.min(delta, 100),
+      v = k.body.velocity;
+    const steady = snap ? 1 : 1 - Math.exp(-dt / 350),
+      blend = snap ? 1 : 1 - Math.exp(-dt / ATTRACT.ease);
+    c.vx += (v.x - c.vx) * steady;
+    c.vy += (v.y - c.vy) * steady;
+    // Aim ahead by as much as the easing lags behind, plus the framing.
+    const { WORLD } = this.track,
+      lag = snap ? 0 : (ATTRACT.ease * 60) / 1000,
+      speed = Math.hypot(c.vx, c.vy) || 1,
+      aside = (Math.min(1, speed / 3) * ATTRACT.aside) / speed;
+    const tx = Phaser.Math.Clamp(
+        k.body.position.x + c.vx * (lag + aside * cam.width) - cam.width / 2,
+        0,
+        Math.max(0, WORLD.width - cam.width),
+      ),
+      ty = Phaser.Math.Clamp(
+        k.body.position.y + c.vy * (lag + aside * cam.height) - cam.height / 2,
+        0,
+        Math.max(0, WORLD.height - cam.height),
+      );
+    // Kept unrounded so a slow glide is smooth; drawn on whole pixels.
+    c.x += (tx - c.x) * blend;
+    c.y += (ty - c.y) * blend;
+    this.camTurn = 0;
+    this.turned = false;
+    cam.setRotation(0);
+    cam.setScroll(Math.round(c.x), Math.round(c.y));
+  }
+  /** Changes the menu background's circuit behind a fade, not a cut. */
+  showTrack(track: Track, easy: boolean) {
+    const shown = this.fadeTarget ?? { track: this.track, easy: this.easy };
+    if (track === shown.track && easy === shown.easy) return;
+    const fading = !!this.fadeTarget;
+    this.fadeTarget = { track, easy };
+    if (fading) return;
+    // The swap waits for the next frame: starting the fade in from inside
+    // this callback would be cancelled as the fade out completes.
+    this.cameras.main.fadeOut(
+      ATTRACT.fade,
+      ...ATTRACT.colour,
+      (_: Phaser.Cameras.Scene2D.Camera, progress: number) => {
+        if (progress >= 1) this.swapReady = true;
+      },
+    );
+  }
+  /** Leaving the menus for a race: drop any half-done fade. */
+  stopAttract() {
+    this.fadeTarget = undefined;
+    this.swapReady = false;
+    this.cameras.main.resetFX();
   }
   /** Solo lap records: easy mode keeps its own. */
   get recordId() {
@@ -361,7 +564,8 @@ class Race extends Phaser.Scene {
    * inside it and the surroundings carry on in the same colour. */
   fitCamera() {
     const { WORLD } = this.track;
-    if (this.easy || this.kartUp) this.cameras.main.removeBounds();
+    if (!this.attracting && (this.easy || this.kartUp))
+      this.cameras.main.removeBounds();
     else this.cameras.main.setBounds(0, 0, WORLD.width, WORLD.height);
   }
   /** The stretch of road on top of the bridge, drawn on any canvas. */
@@ -762,11 +966,7 @@ class Race extends Phaser.Scene {
       c.stroke();
       c.restore();
       const size = Math.ceil(half * 2 + ROAD + 80);
-      const deck = this.textures.createCanvas(
-        `deck-${key}`,
-        size,
-        size,
-      )!;
+      const deck = this.textures.createCanvas(`deck-${key}`, size, size)!;
       deck.context.translate(size / 2 - bridge.x, size / 2 - bridge.y);
       this.paintDeck(deck.context, half);
       deck.refresh();
@@ -832,26 +1032,26 @@ class Race extends Phaser.Scene {
       .button(
         "TRACK",
         () => {
+          // The background keeps touring; the race starts on this circuit.
           const next =
-            trackIds[(trackIds.indexOf(this.track.id) + 1) % trackIds.length];
+            trackIds[
+              (trackIds.indexOf(this.soloTrack.id) + 1) % trackIds.length
+            ];
           this.soloTrack = tracks[next];
           try {
             localStorage.setItem(soloTrackKey, next);
           } catch {
             /* The choice still applies for this visit. */
           }
-          this.setTrack(this.soloTrack, false, easy);
           this.garage();
         },
-        { key: `${this.track.name}  \u25B8` },
+        { key: `${this.soloTrack.name}  \u25B8` },
       )
       .button(
         "BOTS",
         () => {
           this.options.bots = (bots + 1) % MAX_KARTS;
           this.saveOptions();
-          this.setTrack(this.track, true, easy);
-          this.sprites.forEach((s, i) => s.setVisible(i < this.soloKarts));
           this.garage();
         },
         { key: `${bots === 0 ? "NONE" : bots}  \u25B8` },
@@ -861,7 +1061,6 @@ class Race extends Phaser.Scene {
         () => {
           this.options.easy = !easy;
           this.saveOptions();
-          this.setTrack(this.track, false, !easy);
           this.garage();
         },
         { key: `${easy ? "ON" : "OFF"}  \u25B8` },
@@ -909,6 +1108,12 @@ class Race extends Phaser.Scene {
   start() {
     if (this.online) return;
     this.playerId = 0;
+    this.closeMenus();
+    this.state = "countdown";
+    // The menu background may be showing another circuit.
+    this.stopAttract();
+    this.setTrack(this.soloTrack, false, this.options.easy);
+    this.fitCamera();
     this.sprites.forEach((s, i) => s.setVisible(i < this.soloKarts));
     this.sim.destroy();
     this.sim = this.soloSim();
@@ -916,8 +1121,6 @@ class Race extends Phaser.Scene {
     this.recordedLaps = 0;
     this.lapNotice = "";
     this.lapNoticeUntil = 0;
-    this.closeMenus();
-    this.state = "countdown";
     this.countdown = (this.easy ? EASY.countdown : 3) + 0.6;
     const p = this.sim.karts[0].body.position;
     this.cameras.main.centerOn(p.x, p.y);
@@ -1274,8 +1477,6 @@ class Race extends Phaser.Scene {
     this.roomPanel?.destroy();
     this.roomPanel = undefined;
     this.playerId = 0;
-    this.setTrack(this.soloTrack, true, this.options.easy);
-    this.sprites.forEach((s, i) => s.setVisible(i < this.soloKarts));
     this.inputLog = [];
     this.clearSmoothing();
     this.input.keyboard!.enabled = true;
@@ -1298,7 +1499,10 @@ class Race extends Phaser.Scene {
       return;
     // On a cup podium the host may already have picked the next track; the
     // scene only changes once that race starts.
-    if (state.phase !== "podium" || this.networkRaceId !== state.raceId)
+    // Behind the lobby the background fades to the host's circuit.
+    if (state.phase === "lobby" && this.state === "lobby")
+      this.showTrack(tracks[state.track] ?? defaultTrack, state.easy);
+    else if (state.phase !== "podium" || this.networkRaceId !== state.raceId)
       this.setTrack(tracks[state.track] ?? defaultTrack, false, state.easy);
     if (state.phase === "lobby") {
       this.state = "lobby";
@@ -1334,8 +1538,10 @@ class Race extends Phaser.Scene {
         sprite.setVisible(i < state.karts.length),
       );
       const p = state.karts[this.playerId];
+      this.stopAttract();
       this.cameras.main.centerOn(p.x, p.y);
       this.state = "countdown";
+      this.fitCamera();
       this.inputLog = [];
       this.clearSmoothing();
     }
@@ -1631,6 +1837,8 @@ class Race extends Phaser.Scene {
         this.accumulator -= 1000 / 60;
       }
     }
+    const attracting = this.attracting;
+    if (attracting) this.runAttract(delta);
     if (this.state === "race") {
       const kart = this.sim.karts[this.playerId];
       const laps = kart.lapTimes.length;
@@ -1724,9 +1932,13 @@ class Race extends Phaser.Scene {
       )
         .setRotation(k.body.angle + smooth.a)
         // Karts on the bridge are drawn above its deck; the rest pass below.
-        .setDepth(this.track.layer[k.segment] === LAYER.over ? 8 : 5);
+        .setDepth(this.track.layer[k.segment] === LAYER.over ? 8 : 5)
+        // Karts being reset are ghosted.
+        .setAlpha(k.resetRemaining > 0 || k.respawnGrace > 0 ? 0.45 : 1);
       const speed = Math.hypot(k.body.velocity.x, k.body.velocity.y);
-      if (this.state === "race" && speed > 2.8 && !k.resetRemaining) {
+      // The menu background gets speed lines and boost flames too.
+      const showFx = this.state === "race" || attracting;
+      if (showFx && speed > 2.8 && !k.resetRemaining) {
         const fx = Math.cos(k.body.angle),
           fy = Math.sin(k.body.angle);
         const length = Math.min(16, (speed - 2.8) * 5);
@@ -1753,7 +1965,7 @@ class Race extends Phaser.Scene {
           }
         }
       }
-      if (this.state === "race" && !k.resetRemaining) this.drawKartFx(k);
+      if (showFx && !k.resetRemaining) this.drawKartFx(k);
       if (this.state === "race" && k.input.drift && speed > 2) {
         this.effects.fillStyle(0x1c2b2b, 0.24);
         for (const side of [-1, 1]) {
@@ -1778,6 +1990,15 @@ class Race extends Phaser.Scene {
         );
       }
     }
+    if (attracting) {
+      // runAttract() has placed the camera; the race HUD stays hidden and
+      // is not redrawn.
+      this.watching = -1;
+      hud.watch("");
+      hud.tags([]);
+      hud.mode("off");
+      return;
+    }
     const cam = this.cameras.main;
     // Once our own race is over the camera rides with someone still racing;
     // A / D or the arrow keys move on to the next racer.
@@ -1801,8 +2022,7 @@ class Race extends Phaser.Scene {
           live.findIndex((k) => k.id === ahead),
         );
       } else if (this.state === "race")
-        i =
-          (((i + this.watchStep) % live.length) + live.length) % live.length;
+        i = (((i + this.watchStep) % live.length) + live.length) % live.length;
       view = live[i];
       this.watching = view.id;
     } else this.watching = -1;
@@ -1902,14 +2122,6 @@ class Race extends Phaser.Scene {
         : this.state === "results" && this.online
           ? "status"
           : "off",
-    );
-    this.sprites.forEach((sprite, i) =>
-      sprite.setAlpha(
-        (this.sim.karts[i]?.resetRemaining ?? 0) > 0 ||
-          (this.sim.karts[i]?.respawnGrace ?? 0) > 0
-          ? 0.45
-          : 1,
-      ),
     );
     const pos = this.online
       ? (this.roomState?.order.indexOf(this.playerId) ?? 0) + 1
