@@ -21,6 +21,45 @@
         image-rendering: pixelated;
         image-rendering: crisp-edges;
       }
+      /* The game canvas is drawn at full resolution and kept sharp by its
+         own shader (src/smoothPixels.ts): shown 1:1, no browser scaling. */
+      #game canvas {
+        image-rendering: auto;
+      }
+      /* The F2 engineering panel (solo). */
+      .tuning {
+        position: fixed;
+        left: 12px;
+        top: 130px;
+        z-index: 20;
+        padding: 10px;
+        background: #162c28f5;
+        color: #edf0da;
+        font: bold 11px monospace;
+        white-space: pre;
+      }
+      .tuning h4 {
+        margin: 0 0 6px;
+        color: #f0d278;
+        font-size: 11px;
+      }
+      .tuning div {
+        display: flex;
+        gap: 6px;
+        align-items: center;
+        margin-top: 4px;
+      }
+      .tuning span {
+        flex: 1;
+      }
+      .tuning button {
+        width: 20px;
+        border: 0;
+        background: #365346;
+        color: #edf0da;
+        font: bold 14px monospace;
+        cursor: pointer;
+      }
       #game {
         width: 100%;
         height: 100%;

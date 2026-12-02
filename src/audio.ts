@@ -18,6 +18,34 @@ export interface DriveState {
   skid: boolean;
   draft: number;
 }
+/** Another kart heard from where the camera is (see GameAudio.traffic). */
+export interface Traffic {
+  id: number;
+  /** World px from the middle of the screen. */
+  distance: number;
+  /** -1 (left of the screen) to 1 (right). */
+  pan: number;
+  /** Speed as a fraction of top speed. */
+  speed: number;
+  throttle: number;
+}
+interface EngineVoice {
+  osc: OscillatorNode;
+  sub: OscillatorNode;
+  filter: BiquadFilterNode;
+  gain: GainNode;
+  pan?: StereoPannerNode;
+  /** The kart it is following, or -1. */
+  kart: number;
+}
+/** Other karts are heard up to this far away, the nearest few at once. */
+const HEARING = { distance: 520, voices: 4 };
+/** Engine note: four pretend gears, so the pitch climbs, drops and climbs. */
+const enginePitch = (ratio: number) => {
+  const gear = Math.min(3, Math.floor(ratio * 4)),
+    rev = ratio * 4 - gear;
+  return 62 + gear * 22 + rev * 80;
+};
 type ToneOptions = {
   type?: OscillatorType;
   volume?: number;
@@ -38,6 +66,13 @@ export class GameAudio {
   private windGain!: GainNode;
   private noise!: AudioBuffer;
   private lastBump = 0;
+  /** Fades the music out for races and back in for the menus. */
+  private musicFade!: GainNode;
+  private musicWanted = true;
+  private crowdWanted = false;
+  private stopCrowd: (() => void) | null = null;
+  private applause?: AudioBuffer;
+  private voices: EngineVoice[] = [];
   constructor() {
     try {
       const saved = JSON.parse(localStorage.getItem(storageKey) || "{}");
@@ -98,6 +133,7 @@ export class GameAudio {
     };
     this.master = gain(1, ctx.destination);
     this.musicGain = gain(0, this.master);
+    this.musicFade = gain(this.musicWanted ? 1 : 0, this.musicGain);
     this.sfxGain = gain(0, this.master);
     this.apply();
     // Engine: a saw with a square an octave below, through a low-pass that
@@ -147,7 +183,7 @@ export class GameAudio {
         const music = ctx.createBufferSource();
         music.buffer = buffer;
         music.loop = true;
-        music.connect(this.musicGain);
+        music.connect(this.musicFade);
         music.start();
       })
       .catch((error) => console.warn("Music could not be loaded:", error));
@@ -261,10 +297,7 @@ export class GameAudio {
     if (!ctx) return;
     const t = ctx.currentTime;
     const ratio = Math.max(0, Math.min(1.15, state?.speed ?? 0));
-    // Four pretend gears: the pitch climbs, drops and climbs again.
-    const gear = Math.min(3, Math.floor(ratio * 4)),
-      rev = ratio * 4 - gear;
-    const pitch = 62 + gear * 22 + rev * 80;
+    const pitch = enginePitch(ratio);
     this.engine.frequency.setTargetAtTime(pitch, t, 0.05);
     this.engineSub.frequency.setTargetAtTime(pitch / 2, t, 0.05);
     this.engineFilter.frequency.setTargetAtTime(350 + ratio * 1700, t, 0.05);
@@ -283,5 +316,215 @@ export class GameAudio {
       t,
       0.15,
     );
+  }
+  /** Music in the menus, none in a race. Call every frame. */
+  music(on: boolean) {
+    if (on === this.musicWanted) return;
+    this.musicWanted = on;
+    if (!this.ctx) return;
+    this.musicFade.gain.setTargetAtTime(
+      on ? 1 : 0,
+      this.ctx.currentTime,
+      on ? 0.8 : 0.25,
+    );
+  }
+  /** The crowd cheering, for the pre-race flyover. Call every frame. */
+  crowd(on: boolean) {
+    if (on === this.crowdWanted) return;
+    this.crowdWanted = on;
+    this.stopCrowd?.();
+    this.stopCrowd = null;
+    if (on && this.ctx?.state === "running") this.stopCrowd = this.cheer();
+  }
+  /** Engines of the other karts near the middle of the screen, panned to
+   * where they are. Call every frame; an empty list silences them. */
+  traffic(karts: Traffic[]) {
+    const ctx = this.ctx;
+    if (!ctx) return;
+    if (!this.voices.length)
+      for (let i = 0; i < HEARING.voices; i++) {
+        const voice: EngineVoice = {
+          osc: ctx.createOscillator(),
+          sub: ctx.createOscillator(),
+          filter: ctx.createBiquadFilter(),
+          gain: ctx.createGain(),
+          pan: ctx.createStereoPanner?.(),
+          kart: -1,
+        };
+        voice.osc.type = "sawtooth";
+        voice.sub.type = "square";
+        voice.filter.type = "lowpass";
+        voice.gain.gain.value = 0;
+        const sub = ctx.createGain();
+        sub.gain.value = 0.5;
+        voice.osc.connect(voice.filter);
+        voice.sub.connect(sub).connect(voice.filter);
+        voice.filter.connect(voice.gain);
+        if (voice.pan) voice.gain.connect(voice.pan).connect(this.sfxGain);
+        else voice.gain.connect(this.sfxGain);
+        voice.osc.start();
+        voice.sub.start();
+        this.voices.push(voice);
+      }
+    const near = karts
+      .filter((k) => k.distance < HEARING.distance)
+      .sort((a, b) => a.distance - b.distance)
+      .slice(0, HEARING.voices);
+    // A voice stays with its kart while it is near; free ones take newcomers.
+    for (const v of this.voices)
+      if (!near.some((k) => k.id === v.kart)) v.kart = -1;
+    for (const k of near)
+      if (!this.voices.some((v) => v.kart === k.id)) {
+        const free = this.voices.find((v) => v.kart === -1);
+        if (free) free.kart = k.id;
+      }
+    const t = ctx.currentTime;
+    for (const v of this.voices) {
+      const k = near.find((n) => n.id === v.kart);
+      if (!k) {
+        v.gain.gain.setTargetAtTime(0, t, 0.1);
+        continue;
+      }
+      const ratio = Math.max(0, Math.min(1.15, k.speed)),
+        // Every kart has its own engine note, so they can be told apart.
+        pitch = enginePitch(ratio) * (0.93 + (k.id % 5) * 0.035),
+        close = 1 - k.distance / HEARING.distance;
+      v.osc.frequency.setTargetAtTime(pitch, t, 0.06);
+      v.sub.frequency.setTargetAtTime(pitch / 2, t, 0.06);
+      v.filter.frequency.setTargetAtTime(300 + ratio * 1400, t, 0.06);
+      v.gain.gain.setTargetAtTime(
+        (0.025 + 0.035 * k.throttle + 0.02 * ratio) * close * close,
+        t,
+        0.08,
+      );
+      v.pan?.pan.setTargetAtTime(Math.max(-0.9, Math.min(0.9, k.pan)), t, 0.08);
+    }
+  }
+  /** A stadium crowd, made up from thousands of claps, a few dozen voices
+   * going "woo" and the odd whistle. Returns a function that fades it out. */
+  private cheer() {
+    const ctx = this.ctx!,
+      t = ctx.currentTime,
+      length = 30,
+      sources: AudioScheduledSourceNode[] = [];
+    const out = ctx.createGain();
+    out.gain.setValueAtTime(0, t);
+    out.gain.linearRampToValueAtTime(0.6, t + 0.8);
+    out.connect(this.sfxGain);
+    // Applause.
+    this.applause ??= this.makeApplause();
+    const clap = ctx.createBufferSource(),
+      clapBand = ctx.createBiquadFilter(),
+      clapLevel = ctx.createGain();
+    clap.buffer = this.applause;
+    clap.loop = true;
+    clapBand.type = "bandpass";
+    clapBand.frequency.value = 2200;
+    clapBand.Q.value = 0.5;
+    clapLevel.gain.value = 0.6;
+    clap.connect(clapBand).connect(clapLevel).connect(out);
+    clap.start(t);
+    sources.push(clap);
+    // Voices: buzzy notes through the formants of an open "ah", each
+    // swelling, sliding up into a cheer and falling away at its own pace.
+    const formants = [
+      [700, 3, 1],
+      [1150, 4, 0.6],
+      [2600, 5, 0.25],
+    ].map(([frequency, q, level]) => {
+      const band = ctx.createBiquadFilter(),
+        g = ctx.createGain();
+      band.type = "bandpass";
+      band.frequency.value = frequency;
+      band.Q.value = q;
+      g.gain.value = level;
+      band.connect(g).connect(out);
+      return band;
+    });
+    for (let i = 0; i < 22; i++) {
+      const voice = ctx.createOscillator(),
+        g = ctx.createGain(),
+        wobble = ctx.createOscillator(),
+        depth = ctx.createGain(),
+        base = 160 + Math.random() * 280;
+      voice.type = "sawtooth";
+      voice.frequency.setValueAtTime(base, t);
+      g.gain.setValueAtTime(0, t);
+      for (let at = t + Math.random() * 0.6; at < t + length;) {
+        const rise = 0.25 + Math.random() * 0.5,
+          hold = 0.3 + Math.random() * 1.2,
+          fall = 0.4 + Math.random() * 0.9;
+        g.gain.setTargetAtTime(0.012 + Math.random() * 0.02, at, rise / 3);
+        voice.frequency.setTargetAtTime(
+          base * (1.1 + Math.random() * 0.3),
+          at,
+          rise,
+        );
+        g.gain.setTargetAtTime(0.002, at + rise + hold, fall / 3);
+        voice.frequency.setTargetAtTime(base, at + rise + hold, fall);
+        at += rise + hold + fall + Math.random() * 0.5;
+      }
+      wobble.frequency.value = 4 + Math.random() * 3;
+      depth.gain.value = base * 0.02;
+      wobble.connect(depth).connect(voice.frequency);
+      voice.connect(g);
+      for (const band of formants) g.connect(band);
+      voice.start(t);
+      wobble.start(t);
+      sources.push(voice, wobble);
+    }
+    // Whistles.
+    for (let at = t + 0.7; at < t + length; at += 1 + Math.random() * 2.2) {
+      const whistle = ctx.createOscillator(),
+        g = ctx.createGain(),
+        f = 1900 + Math.random() * 900;
+      whistle.frequency.setValueAtTime(f * 0.85, at);
+      whistle.frequency.linearRampToValueAtTime(f, at + 0.12);
+      whistle.frequency.setValueAtTime(f, at + 0.45);
+      whistle.frequency.linearRampToValueAtTime(f * 0.9, at + 0.65);
+      g.gain.setValueAtTime(0, at);
+      g.gain.linearRampToValueAtTime(0.025, at + 0.05);
+      g.gain.setValueAtTime(0.025, at + 0.55);
+      g.gain.linearRampToValueAtTime(0, at + 0.68);
+      whistle.connect(g).connect(out);
+      whistle.start(at);
+      whistle.stop(at + 0.7);
+      sources.push(whistle);
+    }
+    return () => {
+      const now = ctx.currentTime;
+      out.gain.cancelScheduledValues(now);
+      out.gain.setValueAtTime(out.gain.value, now);
+      out.gain.setTargetAtTime(0, now, 0.35);
+      for (const source of sources) {
+        try {
+          source.stop(now + 2);
+        } catch {
+          /* Already stopped. */
+        }
+      }
+      setTimeout(() => out.disconnect(), 2500);
+    };
+  }
+  /** Three seconds of a big crowd clapping: thousands of short bursts. */
+  private makeApplause() {
+    const ctx = this.ctx!,
+      rate = ctx.sampleRate,
+      length = rate * 3,
+      buffer = ctx.createBuffer(2, length, rate);
+    for (let channel = 0; channel < 2; channel++) {
+      const data = buffer.getChannelData(channel);
+      for (let n = 0; n < 3 * 420; n++) {
+        const start = Math.floor(Math.random() * length),
+          level = 0.08 + Math.random() * 0.3,
+          decay = rate * (0.003 + Math.random() * 0.008);
+        for (let j = 0; j < decay * 5; j++)
+          data[(start + j) % length] +=
+            (Math.random() * 2 - 1) * level * Math.exp(-j / decay);
+      }
+      for (let i = 0; i < length; i++)
+        data[i] = Math.max(-1, Math.min(1, data[i]));
+    }
+    return buffer;
   }
 }

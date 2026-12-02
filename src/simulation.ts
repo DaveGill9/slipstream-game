@@ -25,6 +25,11 @@ export const driftLevel = (k: { driftCharge: number }) =>
     : k.driftCharge >= BOOST.driftLevels[0]
       ? 1
       : 0;
+/** Seconds of the pre-race flyover of the track (see intro in src/main.ts),
+ * then of the countdown to the start, in every mode. A race's countdown
+ * runs for both: the numbers show for the last COUNTDOWN seconds. */
+export const INTRO = 6;
+export const COUNTDOWN = 6;
 /** Default race distance; online hosts can pick 1 to MAX_LAPS. */
 export const LAPS = 6;
 export const MAX_LAPS = 10;
@@ -56,13 +61,12 @@ export const CATCH_UP = {
  * The walls stand at the edge of the road, in front of the sand, and work
  * like the guard rails in bowling: a kart that reaches one is pushed back
  * towards the road and turned to face along it, losing a little speed. Karts
- * are slower and the countdown is longer. (The client also turns the camera
- * so the kart always drives up the screen; see src/main.ts.)
+ * are slower. (The client also turns the camera so the kart always drives up
+ * the screen; see src/main.ts.)
  */
 export const EASY = {
   /** Share of the normal top speed: 70 km/h instead of 80. */
   speed: 0.836,
-  countdown: 6,
   /** A kart is bounced when its body comes this close to the wall. */
   reach: 2,
   /** Sideways speed off the rail: this share of the speed it arrived with,

@@ -4,6 +4,9 @@ import Matter from "matter-js";
 import { WebSocket } from "ws";
 import { Room } from "../server/rooms.mjs";
 import { startServer } from "../server/index.mjs";
+import { INTRO, COUNTDOWN } from "./simulation.ts";
+/** Ticks from the start of a race until the karts can drive. */
+const START = (INTRO + COUNTDOWN) * 60;
 function setup() {
   const room = new Room("ABC123");
   const a = room.join("Dave", null, () => {}),
@@ -14,7 +17,7 @@ function start(room, a, b) {
   room.message(a, { type: "ready", ready: true });
   room.message(b, { type: "ready", ready: true });
   room.message(a, { type: "start" });
-  for (let i = 0; i < 180; i++) room.tick();
+  for (let i = 0; i < START; i++) room.tick();
 }
 test("rooms require two ready players and host permission; inputs control distinct karts", () => {
   const { room, a, b } = setup();
@@ -174,11 +177,11 @@ test("between the races of a cup everyone readies up on the podium and the next 
   assert.equal(room.sim.track.id, "overpass");
   assert.equal(room.sim.karts.length, 2);
   assert.deepEqual([a.points, b.points], [10, 9]);
-  for (let i = 0; i < 180; i++) room.tick();
+  for (let i = 0; i < START; i++) room.tick();
   finish();
   room.message(a, { type: "ready", ready: true });
   room.message(b, { type: "ready", ready: true });
-  for (let i = 0; i < 180; i++) room.tick();
+  for (let i = 0; i < START; i++) room.tick();
   finish();
   // After the last race there is no next race to ready up for.
   assert.equal(room.snapshot().results.final, true);
@@ -203,7 +206,7 @@ test("room isolation, capacity, reset penalty and disconnect expiry", () => {
   assert.throws(() => room.join("Eleventh", null, () => {}), /full/);
   for (const m of room.members) room.message(m, { type: "ready", ready: true });
   room.message(a, { type: "start" });
-  for (let i = 0; i < 180; i++) room.tick();
+  for (let i = 0; i < START; i++) room.tick();
   room.message(a, {
     type: "input",
     seq: 0,
@@ -278,7 +281,7 @@ test("two real WebSocket clients join, ready and receive the same countdown", as
     await server.close();
   }
 });
-test("easy mode is the host's choice in the lobby: guard rails and a six second countdown", () => {
+test("easy mode is the host's choice in the lobby; every race opens with the flyover and a six second countdown", () => {
   const { room, a, b } = setup();
   assert.equal(room.snapshot().easy, false);
   assert.throws(() => room.message(b, { type: "easy", easy: true }), /host/);
@@ -287,11 +290,12 @@ test("easy mode is the host's choice in the lobby: guard rails and a six second 
   room.message(a, { type: "ready", ready: true });
   room.message(b, { type: "ready", ready: true });
   room.message(a, { type: "start" });
-  assert.equal(room.countdown, 6);
+  assert.equal(room.countdown, INTRO + COUNTDOWN);
+  assert.equal(COUNTDOWN, 6);
   assert.equal(room.sim.easy, true);
-  for (let i = 0; i < 200; i++) room.tick();
+  for (let i = 0; i < (INTRO + COUNTDOWN) * 60 - 10; i++) room.tick();
   assert.equal(room.phase, "countdown");
-  for (let i = 0; i < 170; i++) room.tick();
+  for (let i = 0; i < 20; i++) room.tick();
   assert.equal(room.phase, "racing");
   // Not while a race is on.
   room.message(a, { type: "easy", easy: false });
