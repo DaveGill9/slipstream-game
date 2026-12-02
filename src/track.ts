@@ -20,8 +20,6 @@ export interface TrackData {
   theme?: "park" | "street";
   /** Decorations painted on the ground (see src/scenery.ts). */
   scenery?: SceneryItem[];
-  /** Tyre stacks around the bends and sponsor boards along the straights. */
-  trackside?: boolean;
   /** Boost pads: `at` is the distance after the start line, `offset` how far
    * right (+) or left (-) of the centreline the pad sits. */
   pads?: { at: number; offset: number }[];
@@ -316,6 +314,8 @@ export function buildTrack(data: TrackData) {
     atDistance,
     nearest,
     offset,
+    /** The whole line `d` to the right (+) or left (-) of the centreline. */
+    offsetLine: edge,
     START,
     startDistance,
     gatePosition,
@@ -325,7 +325,6 @@ export function buildTrack(data: TrackData) {
     sign: data.sign,
     theme: data.theme ?? "park",
     scenery: data.scenery ?? [],
-    trackside: data.trackside ?? false,
     pads,
     /** Bridge layer of each centreline segment (see LAYER). */
     layer,
@@ -345,6 +344,25 @@ function fromTiled(id: string, name: string, map: typeof foundryMap) {
   if (!("polyline" in line) || !line.polyline)
     throw new Error("Tiled Racing line layer needs a polyline");
   const start = objects("Timing")[0];
+  // Decorations: a "Scenery" object layer of rectangles whose type (Tiled's
+  // class) names the painter in src/scenery.ts.
+  const scenery = (
+    map.layers.find((l) => l.name === "Scenery")?.objects ?? []
+  ).map((o) => {
+    const extra = o as {
+      type?: string;
+      properties?: { name: string; value: unknown }[];
+    };
+    const crop = extra.properties?.find((p) => p.name === "crop")?.value;
+    return {
+      type: extra.type ?? "",
+      x: o.x,
+      y: o.y,
+      w: o.width,
+      h: o.height,
+      ...(typeof crop === "string" ? { crop } : {}),
+    };
+  });
   return buildTrack({
     id,
     name,
@@ -354,6 +372,7 @@ function fromTiled(id: string, name: string, map: typeof foundryMap) {
     anchors: line.polyline.map((p) => [p.x + line.x, p.y + line.y]),
     start: { x: start.x, y: start.y },
     grandstands: objects("Grandstands"),
+    scenery,
     sign: { x: 780, y: 1195 },
     pads: [
       { at: 260, offset: -32 },

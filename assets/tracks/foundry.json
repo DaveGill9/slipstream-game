@@ -9,8 +9,8 @@
   "tilewidth": 16,
   "tileheight": 16,
   "infinite": false,
-  "nextlayerid": 4,
-  "nextobjectid": 6,
+  "nextlayerid": 5,
+  "nextobjectid": 23,
   "layers": [
     {
       "id": 1,
@@ -283,6 +283,240 @@
           "y": 100,
           "width": 270,
           "height": 60
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "name": "Scenery",
+      "type": "objectgroup",
+      "opacity": 1,
+      "visible": true,
+      "x": 0,
+      "y": 0,
+      "draworder": "topdown",
+      "objects": [
+        {
+          "id": 6,
+          "name": "rail",
+          "type": "rail",
+          "rotation": 0,
+          "visible": true,
+          "x": 0,
+          "y": 8,
+          "width": 2500,
+          "height": 30
+        },
+        {
+          "id": 7,
+          "name": "factory",
+          "type": "factory",
+          "rotation": 0,
+          "visible": true,
+          "x": 400,
+          "y": 46,
+          "width": 560,
+          "height": 160
+        },
+        {
+          "id": 8,
+          "name": "containers",
+          "type": "containers",
+          "rotation": 0,
+          "visible": true,
+          "x": 990,
+          "y": 50,
+          "width": 440,
+          "height": 150
+        },
+        {
+          "id": 9,
+          "name": "containers",
+          "type": "containers",
+          "rotation": 0,
+          "visible": true,
+          "x": 760,
+          "y": 236,
+          "width": 390,
+          "height": 100
+        },
+        {
+          "id": 10,
+          "name": "tanks",
+          "type": "tanks",
+          "rotation": 0,
+          "visible": true,
+          "x": 2290,
+          "y": 56,
+          "width": 180,
+          "height": 300
+        },
+        {
+          "id": 11,
+          "name": "heaps",
+          "type": "heaps",
+          "rotation": 0,
+          "visible": true,
+          "x": 2280,
+          "y": 400,
+          "width": 200,
+          "height": 300,
+          "properties": [
+            {
+              "name": "crop",
+              "type": "string",
+              "value": "ore"
+            }
+          ]
+        },
+        {
+          "id": 12,
+          "name": "heaps",
+          "type": "heaps",
+          "rotation": 0,
+          "visible": true,
+          "x": 2030,
+          "y": 110,
+          "width": 200,
+          "height": 140,
+          "properties": [
+            {
+              "name": "crop",
+              "type": "string",
+              "value": "sand"
+            }
+          ]
+        },
+        {
+          "id": 13,
+          "name": "warehouse",
+          "type": "warehouse",
+          "rotation": 0,
+          "visible": true,
+          "x": 1480,
+          "y": 455,
+          "width": 410,
+          "height": 130
+        },
+        {
+          "id": 14,
+          "name": "heaps",
+          "type": "heaps",
+          "rotation": 0,
+          "visible": true,
+          "x": 1305,
+          "y": 540,
+          "width": 120,
+          "height": 500,
+          "properties": [
+            {
+              "name": "crop",
+              "type": "string",
+              "value": "coal"
+            }
+          ]
+        },
+        {
+          "id": 15,
+          "name": "containers",
+          "type": "containers",
+          "rotation": 0,
+          "visible": true,
+          "x": 12,
+          "y": 690,
+          "width": 160,
+          "height": 350
+        },
+        {
+          "id": 16,
+          "name": "heaps",
+          "type": "heaps",
+          "rotation": 0,
+          "visible": true,
+          "x": 12,
+          "y": 1090,
+          "width": 170,
+          "height": 310,
+          "properties": [
+            {
+              "name": "crop",
+              "type": "string",
+              "value": "sand"
+            }
+          ]
+        },
+        {
+          "id": 17,
+          "name": "containers",
+          "type": "containers",
+          "rotation": 0,
+          "visible": true,
+          "x": 20,
+          "y": 1458,
+          "width": 740,
+          "height": 96
+        },
+        {
+          "id": 18,
+          "name": "carpark",
+          "type": "carpark",
+          "rotation": 0,
+          "visible": true,
+          "x": 1220,
+          "y": 1468,
+          "width": 560,
+          "height": 84
+        },
+        {
+          "id": 19,
+          "name": "tanks",
+          "type": "tanks",
+          "rotation": 0,
+          "visible": true,
+          "x": 1840,
+          "y": 1466,
+          "width": 640,
+          "height": 90
+        },
+        {
+          "id": 20,
+          "name": "tanks",
+          "type": "tanks",
+          "rotation": 0,
+          "visible": true,
+          "x": 2290,
+          "y": 1230,
+          "width": 200,
+          "height": 200
+        },
+        {
+          "id": 21,
+          "name": "carpark",
+          "type": "carpark",
+          "rotation": 0,
+          "visible": true,
+          "x": 1540,
+          "y": 1112,
+          "width": 420,
+          "height": 96
+        },
+        {
+          "id": 22,
+          "name": "heaps",
+          "type": "heaps",
+          "rotation": 0,
+          "visible": true,
+          "x": 520,
+          "y": 1015,
+          "width": 220,
+          "height": 150,
+          "properties": [
+            {
+              "name": "crop",
+              "type": "string",
+              "value": "coal"
+            }
+          ]
         }
       ]
     }
