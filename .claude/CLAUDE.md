@@ -4,16 +4,16 @@ Overhead kart-racing game (Phaser + TypeScript, Matter.js physics) played online
 
 ## Run it
 
-- **Online (normal use):** double-click `Start-Multiplayer.cmd`. First run does `npm ci` + build. Every later run rebuilds automatically if anything in `src/`, `server/`, `assets/`, `index.html` or `package.json` is newer than the last build. It starts the game server (picks the next free port if 8080 is busy) and opens a free Cloudflare quick tunnel. It prints a `https://….trycloudflare.com` link that serves both the game page and the `/race` WebSocket. The link changes on every restart.
+- **Online (normal use):** double-click `Start-Multiplayer.cmd` (Windows) or `Start-Multiplayer.command` (Mac), or run `npm start`. Both launchers only find Node and run `scripts/start-online.mjs --open`, which does everything else (keep launcher logic there, not in the wrappers). First run does `npm ci` + build. Every later run rebuilds automatically if anything in `src/`, `server/`, `assets/`, `index.html` or `package.json` is newer than the last build. It starts the game server (picks the next free port if 8080 is busy) and opens a free Cloudflare quick tunnel. It prints a `https://….trycloudflare.com` link that serves both the game page and the `/race` WebSocket. The link changes on every restart.
 - **Dev:** `npm run dev` (solo, Vite). `npm run build` then `npm run multiplayer` for a local server on :8080.
 - **Checks:** `npm run check` (tests + type-check + build). Node 24 is installed on this PC; the project needs 22.12+.
 
 ## Repo layout
 
 - Root holds only what tools need there (`package.json`, `index.html` for Vite, `tsconfig.json`, `README.md`) plus the two double-click launchers, `Start-Multiplayer.cmd` (Windows) and `Start-Multiplayer.command` (Mac).
-- `docs/`: `MULTIPLAYER.md` (hosting online), `HOSTING.md` (static Sites build, LAN serving), `PROJECT_BRIEF.md` (original design brief). The CI artifact in `.github/workflows/check.yml` ships `docs/MULTIPLAYER.md`.
-- Agent config: this file lives at `.claude/CLAUDE.md` (Claude Code loads it from here); `.claude/launch.json` defines the preview servers; `.openai/hosting.json` is the Codex Sites project id (keep it so the hosted URL stays the same).
-- `scripts/`: launcher, build and static-serve scripts. Tests sit next to the code as `src/*.test.mjs`.
+- `docs/MULTIPLAYER.md`: hosting and playing online. The CI artifact in `.github/workflows/check.yml` ships `docs/MULTIPLAYER.md`.
+- Agent config lives only in `.claude/`: this file (Claude Code loads it from here) and `launch.json` (preview servers). The old Codex Sites hosting, LAN static server and original design brief were removed in Dec 2026; they are in git history.
+- `scripts/`: the launcher and the server bundling step. `server/static.mjs` serves `dist/` for the game server. Tests sit next to the code as `src/*.test.mjs`.
 
 ## Code
 
@@ -41,7 +41,7 @@ Overhead kart-racing game (Phaser + TypeScript, Matter.js physics) played online
 - `src/menu.ts`: HTML garage / settings / pit menus (same `.room-board` styling as the lobby, in `index.html`). The podium uses the same board.
 - `src/audio.ts`: Web Audio. Sound effects are synthesised in code; music is the CC0 loop in `assets/music/` (see `CREDITS.md` there). Volumes are saved in localStorage under `slipstream-audio`.
 - `server/rooms.mjs`, `server/index.mjs`: authoritative room server (60 Hz physics, ~20 Hz snapshots).
-- `scripts/start-online.mjs`: launcher (port fallback, auto-rebuild, cloudflared download and tunnel).
+- `scripts/start-online.mjs`: launcher (first-run `npm ci`, port fallback, auto-rebuild, cloudflared download on Windows / check on Mac, keeps a Mac awake with `caffeinate`, tunnel, waits for the link via public DNS so macOS does not cache a miss, opens the browser).
 
 ## Earlier changes (Nov 2026, made in a claude.ai session)
 

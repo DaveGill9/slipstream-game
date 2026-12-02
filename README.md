@@ -29,10 +29,6 @@ The finish line requires a forward crossing after all checkpoints. Current/last 
 
 Open `assets/tracks/foundry.json` in Tiled as a map. Edit the **Racing line** polyline's control points, **Timing** start point (keep it on the horizontal southern straight), and **Grandstands** rectangles. Map properties define road width and world bounds. The game imports this file directly and derives the smooth circuit, barriers, checkpoints, bot route and grid; no parallel hardcoded layout needs updating. Tile grid is 16 pixels. This is the initial object-layer track workflow; painted production tiles and Aseprite sprite artwork remain to be authored when those tools are available.
 
-## Hosting
-
-See [docs/HOSTING.md](docs/HOSTING.md) for hosted deployment updates and running the production build on a Windows PC or local network. `npm run check` verifies a release; `npm run serve:lan` serves the built `dist/` folder to the local network. GitHub Actions also verifies and archives builds on pushes to main.
-
 ## Multiplayer
 
-See [docs/MULTIPLAYER.md](docs/MULTIPLAYER.md) for Mac and Windows hosting, room invites, ready checks, reconnects and the podium. On this MacBook, double-click `Start-Multiplayer.command` to host over the internet and open the game. Run `npm run build` then `npm run multiplayer` to serve the game and multiplayer on port 8080. Online rooms hold 2–10 racers; solo practice retains bots.
+See [docs/MULTIPLAYER.md](docs/MULTIPLAYER.md) for hosting, room invites, ready checks, reconnects and the podium. To host over the internet, double-click `Start-Multiplayer.command` (Mac) or `Start-Multiplayer.cmd` (Windows), or run `npm start`. `npm run check` runs the tests and the build; GitHub Actions runs it on pushes to main. Run `npm run build` then `npm run multiplayer` to serve the game and multiplayer on port 8080. Online rooms hold 2–10 racers; solo practice retains bots.

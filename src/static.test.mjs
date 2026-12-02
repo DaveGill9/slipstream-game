@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { makeServer } from '../scripts/serve.mjs';
-test('PC hosting serves the build and rejects access outside it', async () => {
+import { makeServer } from '../server/static.mjs';
+test('the game server serves the build and rejects access outside it', async () => {
   const temp=await mkdtemp(join(tmpdir(),'slipstream-server-'));
   const root=join(temp,'dist'); await mkdir(root); await mkdir(join(root,'assets'));
   await writeFile(join(root,'index.html'),'<title>Slipstream</title>');
