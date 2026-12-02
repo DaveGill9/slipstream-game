@@ -5,9 +5,12 @@ import { mkdir, writeFile, rename, unlink } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { createHash } from "node:crypto";
+import { Resolver } from "node:dns/promises";
+import { get as httpsGet } from "node:https";
+import { setTimeout as delay } from "node:timers/promises";
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 process.chdir(root);
-// By default the game page is served from this PC through the same tunnel,
+// By default the game page is served from this computer through the same tunnel,
 // so players always get the exact build the server is running.
 // Set PUBLIC_GAME_URL to send players to a separately hosted copy instead.
 const publicGame = process.env.PUBLIC_GAME_URL || "";
@@ -64,7 +67,7 @@ if (existsSync("package.json") && existsSync("node_modules") && existsSync("src"
 }
 if (!existsSync("server-dist/server.mjs") || !existsSync("dist/index.html"))
   throw Error(
-    "Game is not built yet. Run: npm ci && npm run build  (Start-Multiplayer.cmd does this automatically).",
+    "Game is not built yet. Run: npm ci && npm run build  (the Start-Multiplayer launchers do this automatically).",
   );
 let cloudflared = process.env.CLOUDFLARED_PATH || "cloudflared";
 if (process.platform === "win32" && !process.env.CLOUDFLARED_PATH) {
@@ -109,6 +112,36 @@ if (process.platform === "win32" && !process.env.CLOUDFLARED_PATH) {
     await rename(cloudflared + ".download", cloudflared);
   }
 }
+// Check the new tunnel address without asking this computer's own DNS.
+// The address exists about a second after cloudflared prints it. If the
+// system resolver is asked too early it caches "no such host" (over a minute
+// on macOS), which delays both this check and the browser opening the link.
+// Asking Cloudflare's public DNS directly avoids caching anything locally.
+const publicDns = new Resolver({ timeout: 3000, tries: 1 });
+publicDns.setServers(["1.1.1.1", "1.0.0.1", "8.8.8.8"]);
+async function probe(address) {
+  const { hostname } = new URL(address);
+  const [ip] = await publicDns.resolve4(hostname);
+  if (!ip) return false;
+  return new Promise((done) => {
+    const request = httpsGet(
+      address,
+      {
+        timeout: 5000,
+        lookup: (_host, options, callback) =>
+          options?.all
+            ? callback(null, [{ address: ip, family: 4 }])
+            : callback(null, ip, 4),
+      },
+      (response) => {
+        response.resume();
+        done(response.statusCode === 200);
+      },
+    );
+    request.on("timeout", () => request.destroy());
+    request.on("error", () => done(false));
+  });
+}
 const server = spawn(process.execPath, ["server-dist/server.mjs"], {
   cwd: root,
   env: { ...process.env, HOST: "127.0.0.1", PORT: String(port) },
@@ -133,21 +166,55 @@ server.stdout.on("data", (chunk) => {
     ["tunnel", "--url", `http://127.0.0.1:${port}`, "--no-autoupdate"],
     { stdio: ["ignore", "pipe", "pipe"] },
   );
-  let printed = false;
+  async function announceWhenReady(address) {
+    console.log("Waiting for the public game address to become reachable…");
+    const deadline = Date.now() + 90000;
+    while (!closing) {
+      let reachable = false;
+      try {
+        reachable = await probe(address);
+      } catch {
+        // Quick Tunnel DNS and routing may take a moment after it prints a URL.
+      }
+      if (closing) return;
+      if (reachable) break;
+      if (Date.now() >= deadline)
+        throw Error(
+          "The public game address did not become reachable. Restart the launcher to get a fresh link.",
+        );
+      await delay(1000);
+    }
+    if (closing) return;
+    const url = new URL(publicGame || address + "/");
+    url.searchParams.set(
+      "server",
+      address.replace("https:", "wss:") + "/race",
+    );
+    console.log(
+      `\nOPEN THIS LINK TO CREATE YOUR ROOM:\n${url}\n\nChoose RACE WITH FRIENDS, then CREATE A ROOM and COPY INVITE LINK to invite your friends.\nKeep this window open and your computer awake during races.\nThe server link changes when this launcher restarts. Old invites then stop working.\nCtrl+C stops hosting.\n`,
+    );
+    if (process.platform === "darwin" && process.argv.includes("--open")) {
+      const browser = spawn("open", [url.toString()], { stdio: "ignore" });
+      browser.on("error", () =>
+        console.error("Could not open your browser. Open the link above manually."),
+      );
+    }
+  }
+  let foundAddress = false,
+    output = "";
   const log = (chunk) => {
     const line = String(chunk);
-    const match = line.match(/https:\/\/[a-z0-9-]+\.trycloudflare\.com/);
-    if (match && !printed) {
-      printed = true;
-      const url = new URL(publicGame || match[0] + "/");
-      url.searchParams.set(
-        "server",
-        match[0].replace("https:", "wss:") + "/race",
-      );
-      console.log(
-        `\nOPEN THIS LINK TO CREATE YOUR ROOM:\n${url}\n\nThen click CREATE / JOIN ROOM and COPY INVITE LINK to invite your friend.\nKeep this window open and your PC awake during races.\nThe server link changes when this launcher restarts. Old invites then stop working.\nCtrl+C stops hosting.\n`,
-      );
-    } else if (/ERR|error/i.test(line)) process.stderr.write(line);
+    output = (output + line).slice(-8192);
+    const match = output.match(/https:\/\/[a-z0-9-]+\.trycloudflare\.com/);
+    if (match && !foundAddress) {
+      foundAddress = true;
+      announceWhenReady(match[0]).catch((error) => {
+        console.error(error.message);
+        stop();
+        process.exitCode = 1;
+      });
+    }
+    if (/ERR|error/i.test(line)) process.stderr.write(line);
   };
   tunnel.stdout.on("data", log);
   tunnel.stderr.on("data", log);

@@ -1,5 +1,16 @@
 # Race with a friend
 
+## On the host MacBook
+
+1. Double-click `Start-Multiplayer.command` in this project folder. Node.js 22.12 or newer and Cloudflare's tunnel client must be installed; on this MacBook they are already set up. On another Mac with Homebrew, install the tunnel client with `brew install cloudflared`.
+2. The launcher installs missing project dependencies, builds the game when needed, starts the server, and waits for its temporary public link to respond before opening it in your browser. If the address cannot be reached within 90 seconds, it stops and asks you to restart for a fresh link.
+3. Choose **RACE WITH FRIENDS**, enter your driver name, then select **CREATE A ROOM**. Use **COPY INVITE LINK** to invite your friends; they only need a browser.
+4. Everyone selects **READY UP**, then the room host selects **START RACE**.
+
+Keep the Terminal window and MacBook lid open while playing. The launcher prevents idle sleep for the hosting session. Press **Ctrl+C** in that window to stop hosting. Each restart creates a new public address, so copy fresh invites. No router port forwarding or Cloudflare account is required. Internet access is needed, and Quick Tunnels are temporary playtesting links rather than permanent hosting.
+
+To start from Terminal instead: `bash Start-Multiplayer.command`.
+
 ## On the host Windows PC
 
 1. Use this project folder (or extract the entire Slipstream Multiplayer ZIP to a normal folder).
