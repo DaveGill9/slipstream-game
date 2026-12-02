@@ -103,6 +103,36 @@ export function defaultServer() {
       : location.origin)
   );
 }
+/** True for addresses only this computer can reach (localhost, 127.x, ::1). */
+function localOnly(url: URL) {
+  const host = url.hostname.replace(/\.$/, "");
+  return (
+    host === "localhost" ||
+    host.endsWith(".localhost") ||
+    /^127\./.test(host) ||
+    host === "[::1]" ||
+    host === "0.0.0.0"
+  );
+}
+/** The link friends open to join `room`. Throws when the page or the game
+ * server is on a local-only address, since nobody else could open it. The
+ * server is only named when it is not the site the page itself came from. */
+export function inviteLink(page: string, endpoint: string, room: string) {
+  const url = new URL(page),
+    server = new URL(endpoint);
+  if (localOnly(url) || localOnly(server))
+    throw Error(
+      "This is a local-only address. Open the game from the public link the launcher printed, then copy the invite.",
+    );
+  url.search = "";
+  url.hash = "";
+  const sameSite =
+    url.host === server.host &&
+    (url.protocol === "https:") === (server.protocol === "wss:");
+  if (!sameSite) url.searchParams.set("server", endpoint);
+  url.searchParams.set("room", room);
+  return url.toString();
+}
 export class OnlineClient {
   socket?: WebSocket;
   id = "";
@@ -224,14 +254,7 @@ export class OnlineClient {
     return seq;
   }
   invite() {
-    const url = new URL(location.href);
-    url.search = "";
-    // The page itself is normally the game server, so the code is enough.
-    if (this.endpoint !== serverAddress(location.origin))
-      url.searchParams.set("server", this.endpoint);
-    url.searchParams.set("room", this.code);
-    url.hash = "";
-    return url.toString();
+    return inviteLink(location.href, this.endpoint, this.code);
   }
   close() {
     this.closed = true;
@@ -383,15 +406,22 @@ export class RoomPanel {
       element("strong", "", state.code),
     );
     const copy = button("COPY INVITE LINK", () => {
+      let link: string;
+      try {
+        link = this.client.invite();
+      } catch (error) {
+        this.status.textContent = (error as Error).message;
+        return;
+      }
       navigator.clipboard
-        .writeText(this.client.invite())
+        .writeText(link)
         .then(() => {
           copy.textContent = "LINK COPIED";
           this.status.textContent = "Invite copied. Send it to your friends.";
         })
         .catch(() => {
           const input = document.createElement("input");
-          input.value = this.client.invite();
+          input.value = link;
           input.readOnly = true;
           code.after(input);
           input.select();
