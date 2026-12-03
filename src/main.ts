@@ -10,7 +10,14 @@ import { podiumContent, championContent } from "./podium";
 import { GameAudio } from "./audio";
 import { Menu } from "./menu";
 import { Hud } from "./hud";
-import { paintTrack, paintDeck, deckSize, chevron, CHEVRONS } from "./art";
+import {
+  paintTrack,
+  paintDeck,
+  deckCorner,
+  deckSize,
+  chevron,
+  CHEVRONS,
+} from "./art";
 import { SKILLS, type Skill } from "./bots";
 import { SmoothPixels, smooth } from "./smoothPixels";
 const defaultHandling = { ...tuning };
@@ -352,9 +359,11 @@ class Race extends Phaser.Scene {
     this.bridgeMarks?.destroy();
     this.bridgeMarks = undefined;
     if (track.bridge) {
+      const corner = deckCorner(track);
       this.deck = this.sharpen(
         this.add
-          .image(track.bridge.x, track.bridge.y, `deck-${key}`)
+          .image(corner.x, corner.y, `deck-${key}`)
+          .setOrigin(0)
           .setDepth(7),
       );
       const size = deckSize(track);
@@ -693,7 +702,8 @@ class Race extends Phaser.Scene {
     if (bridge) {
       const size = deckSize(this.track);
       const deck = this.textures.createCanvas(`deck-${key}`, size, size)!;
-      deck.context.translate(size / 2 - bridge.x, size / 2 - bridge.y);
+      const corner = deckCorner(this.track);
+      deck.context.translate(-corner.x, -corner.y);
       paintDeck(deck.context, this.track, this.easy);
       deck.refresh();
     }
