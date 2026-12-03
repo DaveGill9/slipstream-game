@@ -1409,6 +1409,8 @@ class Race extends Phaser.Scene {
     const steps = {
       acceleration: 0.00005,
       topSpeed: 0.25,
+      topEnd: 0.05,
+      topEndReach: 0.1,
       braking: 0.0001,
       steering: 0.004,
       fastSteering: 0.05,

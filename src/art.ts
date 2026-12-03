@@ -910,9 +910,7 @@ function paintPinches(
       before = ground[index].data;
     const ea = new Float32Array(w * H),
       eb = new Float32Array(w * H),
-      toward = new Float32Array(w * H * 2),
-      striped = new Uint8Array(w * H),
-      solid = new Uint8Array(w * H);
+      striped = new Uint8Array(w * H);
     ea.fill(Infinity);
     eb.fill(Infinity);
     // The middle of each road's wall, out from its edge: where it normally
@@ -952,24 +950,30 @@ function paintPinches(
             const B = reachTo(track, pinch.b, p);
             ea[k] = A.d - h;
             eb[k] = B.d - h;
-            const q = A.d < B.d ? A : B,
-              len = Math.hypot(q.x - p.x, q.y - p.y) || 1;
-            toward[k * 2] = (q.x - p.x) / len;
-            toward[k * 2 + 1] = (q.y - p.y) / len;
-            striped[k] = mown(q.at) ? 1 : 0;
-            solid[k] =
-              Math.abs(Math.min(ea[k], eb[k]) - wallAt(k)) <= 4 ? 1 : 0;
+            striped[k] = mown((A.d < B.d ? A : B).at) ? 1 : 0;
           }
       }
     const image = c.getImageData(x0, y0, w, H),
       data = image.data;
-    const isSolid = (x: number, y: number) =>
-      x >= 0 && y >= 0 && x < w && y < H && solid[y * w + x] === 1;
     const put = (k: number, colour: number[], alpha = 1) => {
       for (let ch = 0; ch < 3; ch++)
         data[k * 4 + ch] = Math.round(
           data[k * 4 + ch] * (1 - alpha) + colour[ch] * alpha,
         );
+    };
+    // Whether a pixel is the saved ground, or that ground under some of a
+    // wall's shadow (the same share of the shadow colour in every channel).
+    const shade = [22, 34, 30];
+    const shadowOnly = (k: number, was: number[]) => {
+      const share = [0, 1, 2].map((ch) =>
+        was[ch] === shade[ch]
+          ? 0
+          : (was[ch] - data[k * 4 + ch]) / (was[ch] - shade[ch]),
+      );
+      return (
+        share.every((v) => v >= -0.02 && v <= 0.4) &&
+        Math.max(...share) - Math.min(...share) < 0.06
+      );
     };
     for (let y = 0; y < H; y++)
       for (let x = 0; x < w; x++) {
@@ -978,28 +982,15 @@ function paintPinches(
           b = eb[k];
         if (a >= GROUND_REACH || b >= GROUND_REACH) continue;
         const was = [before[k * 4], before[k * 4 + 1], before[k * 4 + 2]];
-        // Beside the roads (kerbs, edge lines) only grass that nothing has
-        // been painted over since is redone.
+        // Beside the roads (kerbs, edge lines) only grass that nothing but
+        // a wall's shadow has been painted over since is redone.
         if (
           (Math.min(a, b) < 8 ||
             track.nearest({ x: world(x0 + x), y: world(y0 + y) }).distance <
               h + 8) &&
-          (data[k * 4] !== was[0] ||
-            data[k * 4 + 1] !== was[1] ||
-            data[k * 4 + 2] !== was[2])
+          !shadowOnly(k, was)
         )
           continue;
-        if (solid[k] && Math.min(a, b) >= 8) {
-          const edge =
-            !isSolid(x - 1, y) ||
-            !isSolid(x + 1, y) ||
-            !isSolid(x, y - 1) ||
-            !isSolid(x, y + 1);
-          const tx = Math.round(x + toward[k * 2] * 2),
-            ty = Math.round(y + toward[k * 2 + 1] * 2);
-          put(k, edge ? line : !isSolid(tx, ty) ? top : wall);
-          continue;
-        }
         // The ground as it was before the walls, with the two verges joined
         // into one: each pixel takes the mowing stripes of the nearer road,
         // so the two patterns only meet under the median, and where the
@@ -1018,8 +1009,27 @@ function paintPinches(
         if (joined <= edgeLine && joined > edgeLine - px(1))
           put(k, [40, 60, 40], 0.25);
         // The wall's shadow falls on the grass behind it, as along the lap.
-        const from = Math.min(a, b) - wallAt(k);
+        const from = own - wallAt(k);
         if (from > 4 && from <= 10) put(k, [22, 34, 30], 0.35);
+        // The wall itself, in the same layers as along the lap (outline,
+        // lit top on the road side, concrete, outline), with its edges
+        // blended over a pixel like the walls drawn as bands. `depth` is
+        // how far in from the face towards this pixel's road; where the
+        // two walls run as one, each road sees its own half.
+        const depth = from + 4,
+          // Inside the other road's half too: no outline between them.
+          shared = Math.max(a, b) - wallAt(k) + 4 <= 8,
+          cover = Math.max(0, Math.min(1, Math.min(depth, 8 - depth) + 0.5));
+        if (cover > 0 && own >= 8)
+          put(
+            k,
+            depth < 2 || (depth > 6 && !shared)
+              ? line
+              : depth < 3.5
+                ? top
+                : wall,
+            cover,
+          );
       }
     c.putImageData(image, x0, y0);
   });

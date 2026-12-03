@@ -13,10 +13,11 @@ export const BOOST = {
   driftLevels: [0.5, 1],
   driftBoost: [0.45, 0.85],
   /** Extra push while boosting, as a multiple of normal acceleration.
-   * 1 takes a kart from 80 to about 100 km/h on a straight. */
+   * With the engine's top end it takes a kart from 80 to about 100 km/h
+   * in a second or so (a boost peaks near 102 km/h). */
   force: 1,
-  /** Boosting can take a kart this far past its normal top speed. */
-  speedCap: 1.3,
+  /** The boost push fades out at this multiple of `tuning.topSpeed`. */
+  speedCap: 1,
 };
 /** 0 = no charge yet, 1 = small boost ready, 2 = big boost ready. */
 export const driftLevel = (k: { driftCharge: number }) =>
@@ -95,9 +96,17 @@ export interface Input {
 }
 export const tuning = {
   acceleration: 0.00038,
-  // Engine taper limit. With on-road drag, 7.95 gives an 80 km/h top speed
-  // on the HUD (11.52 gives 100 km/h).
+  // Engine taper limit. With on-road drag, 7.95 gives an 80 km/h cruising
+  // speed on the HUD (11.52 would give 100 km/h).
   topSpeed: 7.95,
+  // Past cruising speed a top end keeps pulling, only just harder than the
+  // drag, up to 100 km/h: power grows with speed (`topEnd` of full power at
+  // `topSpeed`) and tapers off at `topEndReach` times `topSpeed`. On a
+  // straight a kart takes about 2.7 s to reach 80, 3 s more for 90, 5.4 s
+  // more for 95, and 100 needs a very long straight (or a boost). Not in
+  // easy mode, which stays at 70 km/h.
+  topEnd: 0.95,
+  topEndReach: 1.62,
   braking: 0.0009,
   steering: 0.042,
   fastSteering: 1,
@@ -440,11 +449,18 @@ export class Simulation {
         (this.easy ? EASY.speed : 1) *
         (1 + CATCH_UP.topSpeed * k.help);
       // Smooth power taper limits engine speed without clamping impact momentum.
-      const power =
-        k.input.throttle > 0
-          ? Math.max(0, 1 - (Math.max(0, forward) / topSpeed) ** 4) *
-            (1 + CATCH_UP.power * k.help)
-          : 1;
+      const ahead = Math.max(0, forward),
+        power =
+          k.input.throttle > 0
+            ? Math.max(
+                0,
+                1 - (ahead / topSpeed) ** 4,
+                (this.easy ? 0 : tuning.topEnd) *
+                  (ahead / topSpeed) *
+                  (1 - (ahead / (topSpeed * tuning.topEndReach)) ** 4),
+              ) *
+              (1 + CATCH_UP.power * k.help)
+            : 1;
       const slipstream = k.input.throttle > 0 ? 1 + 0.2 * k.draft : 1;
       Matter.Body.applyForce(b, b.position, {
         x: f.x * accel * k.input.throttle * power * slipstream,
