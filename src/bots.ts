@@ -20,7 +20,7 @@ import {
   steeringLimit,
   steeringMomentum,
   lateralGripLimit,
-  DRIFT_STEERING,
+  steeringResponse,
   EASY,
   BOOST,
   driftLevel,
@@ -49,7 +49,7 @@ export const AI = {
   edgeLook: 21,
   edgeBrake: 16,
   /** Share of the desired change in turn rate to reach on the next step. */
-  turnResponse: 0.55,
+  driftResponse: 0.55,
   /** Braking the speed plan allows for, px per step per step. */
   brake: 0.1,
   /** Side by side gap to aim for when passing, centre to centre. */
@@ -546,14 +546,14 @@ export function drive(sim: Simulation, k: Kart): Input {
     lead = Math.max(-reach, Math.min(reach, turnWant / Math.max(k.grip, 0.03))),
     nose = angleDiff(travel + lead, b.angle),
     authority =
-      steeringLimit(Math.abs(forward), fullTop) *
-      Math.max(0.25, Math.min(1, Math.abs(forward) / 2.3)) *
-      (k.input.drift ? DRIFT_STEERING : 1);
+      steeringLimit(Math.abs(forward), fullTop, k.input.drift) *
+      Math.max(0.25, Math.min(1, Math.abs(forward) / 2.3));
   // Lead the steering command so a kart already turning can unwind before
   // its nose passes the target. Full lock still limits how fast it can react.
   const desiredTurn = turnWant + nose * 0.3,
-    carry = steeringMomentum(b.angularVelocity),
-    steerRate = carry + (desiredTurn - carry) * (AI.turnResponse / tuning.angularDamping);
+    carry = steeringMomentum(b.angularVelocity, k.input.drift),
+    response = k.input.drift ? AI.driftResponse : 0.8,
+    steerRate = carry + (desiredTurn - carry) * (response / steeringResponse(k.input.drift));
   let steer = Math.max(-1, Math.min(1, steerRate / authority));
 
   // Speed: the line's plan for the next few metres, slower when off the

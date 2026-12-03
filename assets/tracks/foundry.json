@@ -10,7 +10,7 @@
   "tileheight": 16,
   "infinite": false,
   "nextlayerid": 5,
-  "nextobjectid": 25,
+  "nextobjectid": 28,
   "layers": [
     {
       "id": 1,
@@ -297,6 +297,39 @@
       "draworder": "topdown",
       "objects": [
         {
+          "id": 27,
+          "name": "Service lane",
+          "type": "access",
+          "rotation": 0,
+          "visible": true,
+          "x": 2374,
+          "y": 354,
+          "width": 16,
+          "height": 49
+        },
+        {
+          "id": 26,
+          "name": "Service lane",
+          "type": "access",
+          "rotation": 0,
+          "visible": true,
+          "x": 72,
+          "y": 1380,
+          "width": 16,
+          "height": 80
+        },
+        {
+          "id": 25,
+          "name": "Service lane",
+          "type": "access",
+          "rotation": 0,
+          "visible": true,
+          "x": 72,
+          "y": 1038,
+          "width": 16,
+          "height": 39
+        },
+        {
           "id": 24,
           "name": "Service lane",
           "type": "access",
@@ -415,10 +448,10 @@
           "type": "warehouse",
           "rotation": 0,
           "visible": true,
-          "x": 1480,
-          "y": 455,
-          "width": 410,
-          "height": 130
+          "x": 1500,
+          "y": 440,
+          "width": 380,
+          "height": 150
         },
         {
           "id": 14,
@@ -456,7 +489,7 @@
           "rotation": 0,
           "visible": true,
           "x": 12,
-          "y": 1090,
+          "y": 1074,
           "width": 170,
           "height": 310,
           "properties": [
@@ -485,9 +518,9 @@
           "rotation": 0,
           "visible": true,
           "x": 1220,
-          "y": 1468,
+          "y": 1460,
           "width": 560,
-          "height": 84
+          "height": 96
         },
         {
           "id": 19,
@@ -517,9 +550,9 @@
           "type": "carpark",
           "rotation": 0,
           "visible": true,
-          "x": 1540,
+          "x": 1562,
           "y": 1112,
-          "width": 420,
+          "width": 400,
           "height": 96
         },
         {

@@ -14,11 +14,15 @@ import {
   HEADS,
   METAL,
   parasol,
+  SHADE,
+  slab,
+  softShadow,
   spectator,
   stripes,
   turnedPanel,
   type Livery,
 } from "./propArt";
+import { drawCityBlocks } from "./cityBlocks";
 import { paintScenery } from "./scenery";
 import {
   AUTUMN,
@@ -36,6 +40,7 @@ import {
   drawTree,
   pick,
   pixelLine,
+  resetPlantings,
   pixelPolygon,
   rect,
   rng,
@@ -274,6 +279,7 @@ const boundsOf = (points: Point[]): Box => {
 
 /** Paints a whole track: ground, scenery, road, barriers and dressing. */
 export function paintTrack(c: Ctx, track: Track, easy: boolean) {
+  resetPlantings(c);
   const { WORLD, ROAD, START, grandstands, sign, name } = track;
   const h = ROAD / 2,
     street = track.theme === "street",
@@ -285,7 +291,7 @@ export function paintTrack(c: Ctx, track: Track, easy: boolean) {
     w: g.width,
     h: g.height,
   }));
-  if (sign) reserved.push({ x: sign.x - 4, y: sign.y - 4, w: 360, h: 44 });
+  if (sign) reserved.push({ x: sign.x - 4, y: sign.y - 4, w: 360, h: 50 });
 
   // The ground, and scenery from the track file.
   if (street) paintCity(c, track, random, reserved);
@@ -323,6 +329,13 @@ export function paintTrack(c: Ctx, track: Track, easy: boolean) {
       stroke(c, track, side * verge, 1, "rgba(40, 60, 40, 0.25)");
     paintGravel(c, track, s, random);
   }
+  // The ground in the gap of each pinch, before any wall is painted, so the
+  // shared median can be laid on clean grass.
+  const pinches = street || easy ? [] : findPinches(track);
+  const ground = pinches.map((pinch) => {
+    const { x, y, w, h } = pinchBox(track, pinch);
+    return c.getImageData(x, y, w, h);
+  });
 
   // Barriers. Easy mode has guard rails at the road edge instead.
   if (easy) paintRails(c, track);
@@ -344,8 +357,9 @@ export function paintTrack(c: Ctx, track: Track, easy: boolean) {
   if (!easy) paintKerbs(c, track, s);
   stroke(c, track, 0, 1, "#939887", null, [12, 22]);
   if (street) paintCrossings(c, track);
-  if (!easy) paintBarrierDressing(c, track, s, street);
-  paintTrackside(c, track, s, street, easy, random, reserved);
+  if (!easy) paintBarrierDressing(c, track, s, street, pinches);
+  paintPinches(c, track, pinches, ground);
+  paintTrackside(c, track, s, street, easy, reserved);
 
   // Start line, grid and boost pads.
   for (let x = 0; x < 3; x++)
@@ -367,35 +381,65 @@ export function paintTrack(c: Ctx, track: Track, easy: boolean) {
   for (const pad of track.pads) paintPad(c, pad);
 
   for (const g of grandstands) paintGrandstand(c, track, g, random);
-  if (sign) paintCircuitSign(c, sign, name, track.id);
+  if (sign) paintCircuitSign(c, sign, name, track.id, street);
   if (!street) paintTrees(c, track, random, reserved);
   if (track.bridge) paintBridgeShadow(c, track, easy);
 }
 
-function paintCircuitSign(c: Ctx, p: Point, name: string, id: string) {
+function paintCircuitSign(
+  c: Ctx,
+  p: Point,
+  name: string,
+  id: string,
+  street: boolean,
+) {
   const livery = circuitLivery(id);
-  // Threshold the small lettering once at bake time so the sign also uses
-  // solid texels, including for names supplied by custom track files.
+  // Threshold the lettering once at bake time so the sign also uses solid
+  // texels, including for names supplied by custom track files.
   const label = document.createElement("canvas");
   const ink = label.getContext("2d")!;
-  const font = "bold 16px monospace";
+  const font = street ? "bold 16px monospace" : "bold 19px monospace";
   ink.font = font;
   label.width = Math.max(1, Math.ceil(ink.measureText(name).width) + 2);
-  label.height = 22;
+  label.height = street ? 22 : 25;
   ink.font = font;
-  ink.fillText(name, 1, 16);
+  ink.fillText(name, 1, street ? 16 : 19);
   const mask = ink.getImageData(0, 0, label.width, label.height).data;
-  const w = label.width + 38;
-  rect(c, SHADOW, p.x + 4, p.y + 6, w, 30);
-  rect(c, METAL.ink, p.x, p.y, w, 30);
-  rect(c, METAL.steel, p.x + 1, p.y + 1, w - 2, 1);
-  rect(c, livery.paint, p.x + 3, p.y + 4, 22, 21);
-  stripes(c, p.x + 7, p.y + 12, livery.trim);
-  rect(c, livery.paint, p.x + 27, p.y + 24, w - 30, 2);
-  for (let y = 0; y < label.height; y++)
-    for (let x = 0; x < label.width; x++)
-      if (mask[(y * label.width + x) * 4 + 3] >= 128)
-        rect(c, METAL.cream, p.x + 30 + x, p.y + 3 + y, 1, 1);
+  const letters = (colour: string, x: number, y: number) => {
+    for (let ly = 0; ly < label.height; ly++)
+      for (let lx = 0; lx < label.width; lx++)
+        if (mask[(ly * label.width + lx) * 4 + 3] >= 128)
+          rect(c, colour, x + lx, y + ly, 1, 1);
+  };
+  if (street) {
+    const w = label.width + 38;
+    rect(c, SHADOW, p.x + 4, p.y + 6, w, 30);
+    rect(c, METAL.ink, p.x, p.y, w, 30);
+    rect(c, METAL.steel, p.x + 1, p.y + 1, w - 2, 1);
+    rect(c, livery.paint, p.x + 3, p.y + 4, 22, 21);
+    stripes(c, p.x + 7, p.y + 12, livery.trim);
+    rect(c, livery.paint, p.x + 27, p.y + 24, w - 30, 2);
+    letters(METAL.cream, p.x + 30, p.y + 3);
+    return;
+  }
+  // A big trackside board on two legs: a steel frame, the circuit's badge
+  // and its name in cream over a livery underline.
+  const w = label.width + 52,
+    h = 36;
+  softShadow(c, p.x, p.y, w, h, 5, 6);
+  for (const lx of [18, w - 22]) {
+    rect(c, "#4c5c5c", p.x + lx, p.y + h - 2, 4, 6);
+    rect(c, METAL.rim, p.x + lx, p.y + h - 2, 1, 6);
+  }
+  slab(c, p.x, p.y, w, h, METAL.steel, "rgba(230, 238, 226, 0.5)");
+  rect(c, METAL.ink, p.x + 2, p.y + 2, w - 4, h - 5);
+  rect(c, "#2f4648", p.x + 2, p.y + 2, w - 4, 2);
+  slab(c, p.x + 5, p.y + 5, 28, 25, livery.paint, "rgba(255,250,228,0.4)");
+  stripes(c, p.x + 7, p.y + 12, livery.trim, 2);
+  rect(c, livery.paint, p.x + 39, p.y + h - 9, w - 46, 3);
+  rect(c, "rgba(255,250,228,0.3)", p.x + 39, p.y + h - 9, w - 46, 1);
+  letters("rgba(10, 18, 18, 0.5)", p.x + 40, p.y + 5);
+  letters(METAL.cream, p.x + 39, p.y + 4);
 }
 
 function paintGrass(c: Ctx, track: Track, random: Random) {
@@ -523,7 +567,13 @@ function paintKerbs(c: Ctx, track: Track, s: Shape) {
 
 /** Tyre walls (park) or plastic barrier blocks (street) on the outside of
  * the bends, in front of the concrete. */
-function paintBarrierDressing(c: Ctx, track: Track, s: Shape, street: boolean) {
+function paintBarrierDressing(
+  c: Ctx,
+  track: Track,
+  s: Shape,
+  street: boolean,
+  pinches: Pinch[] = [],
+) {
   const h = track.ROAD / 2,
     base = h + WALL_GAP,
     { nearest } = track;
@@ -546,31 +596,300 @@ function paintBarrierDressing(c: Ctx, track: Track, s: Shape, street: boolean) {
         });
         continue;
       }
-      stroke(c, track, side * (base + 9), 16, "rgba(22, 34, 30, 0.25)", run);
-      for (const [d, first] of [
-        [base + 12, 3.5],
-        [base + 5, 7],
-      ])
-        walk(
-          track.offsetLine(side * d),
-          run,
-          7,
-          (p) => {
-            if (mine(p, d)) drawTyre(c, p.x, p.y);
-          },
-          first,
+      // A tyre wall stops whole (shadow, tyres and belt) where it would run
+      // into the shared median of a pinch.
+      const mid = track.offsetLine(side * (base + 9));
+      for (const part of unpinched(track, pinches, mid, run)) {
+        stroke(c, track, side * (base + 9), 16, "rgba(22, 34, 30, 0.25)", part);
+        for (const [d, first] of [
+          [base + 12, 3.5],
+          [base + 5, 7],
+        ])
+          walk(
+            track.offsetLine(side * d),
+            part,
+            7,
+            (p) => {
+              if (mine(p, d)) drawTyre(c, p.x, p.y);
+            },
+            first,
+          );
+        stroke(c, track, side * (base + 1), 3, colour, part);
+        stroke(
+          c,
+          track,
+          side * (base + 0.5),
+          1,
+          "rgba(255, 255, 255, 0.35)",
+          part,
         );
-      stroke(c, track, side * (base + 1), 3, colour, run);
-      stroke(
-        c,
-        track,
-        side * (base + 0.5),
-        1,
-        "rgba(255, 255, 255, 0.35)",
-        run,
-      );
+      }
     }
   }
+}
+/** Two stretches of road that run close together, as the centreline
+ * segments on either side of the gap between them. */
+type Pinch = { a: number[]; b: number[] };
+/** How far from both road edges the shared barrier of a pinch reaches. */
+const PINCH_REACH = 50;
+
+/** Where two different stretches of road come so close that their walls,
+ * tyre walls and gravel would overlap (park circuits, ground level only). */
+function findPinches(track: Track): Pinch[] {
+  const { points, ROAD, layer } = track;
+  const n = points.length,
+    limit = ROAD + 2 * PINCH_REACH,
+    apart = (i: number, j: number) => {
+      const k = (((j - i) % n) + n) % n;
+      return Math.min(k, n - k);
+    };
+  const partner = points.map((p, i) => {
+    if (layer[i] !== LAYER.ground) return -1;
+    let best = limit,
+      found = -1;
+    points.forEach((q, j) => {
+      if (apart(i, j) < 40 || layer[j] !== LAYER.ground) return;
+      const d = Math.hypot(q.x - p.x, q.y - p.y);
+      if (d < best) {
+        best = d;
+        found = j;
+      }
+    });
+    return found;
+  });
+  const span = (from: number, to: number) => {
+    const out: number[] = [];
+    for (let k = from - 10; k <= to + 10; k++) out.push(((k % n) + n) % n);
+    return out;
+  };
+  const pinches: Pinch[] = [];
+  const seen = new Set<number>();
+  for (let i = 0; i < n; i++) {
+    if (partner[i] < 0 || seen.has(i) || partner[(i - 1 + n) % n] >= 0)
+      continue;
+    let j = i;
+    while (partner[(j + 1) % n] >= 0 && j - i < n) j++;
+    const others = [];
+    for (let k = i; k <= j; k++) {
+      seen.add(k % n);
+      others.push(partner[k % n]);
+    }
+    if (others.some((k) => seen.has(k))) continue;
+    // The partner's points run the other way or the same way; take the
+    // shortest index range that covers them all.
+    const sorted = [...new Set(others)].sort((x, y) => x - y);
+    let gapAt = 0,
+      widest = -1;
+    sorted.forEach((k, m) => {
+      const next =
+        sorted[(m + 1) % sorted.length] + (m + 1 === sorted.length ? n : 0);
+      if (next - k > widest) {
+        widest = next - k;
+        gapAt = m;
+      }
+    });
+    const from = sorted[(gapAt + 1) % sorted.length],
+      to = sorted[gapAt] + (sorted[gapAt] < from ? n : 0);
+    for (let k = from; k <= to; k++) seen.add(k % n);
+    // Two legs of one hairpin are not a pinch: the inside of the bend
+    // already has its own corner (see Track.offsetLine).
+    if (Math.min(apart(j, from), apart(i, to)) < 30) continue;
+    pinches.push({ a: span(i, j), b: span(from, to) });
+  }
+  return pinches;
+}
+/** Distance to a set of centreline segments, and the closest point. */
+function reachTo(track: Track, segments: number[], p: Point) {
+  const { points } = track,
+    n = points.length;
+  let best = Infinity,
+    qx = 0,
+    qy = 0;
+  for (const k of segments) {
+    const a = points[k],
+      b = points[(k + 1) % n];
+    const dx = b.x - a.x,
+      dy = b.y - a.y,
+      t = Math.max(
+        0,
+        Math.min(
+          1,
+          ((p.x - a.x) * dx + (p.y - a.y) * dy) / (dx * dx + dy * dy || 1),
+        ),
+      );
+    const x = a.x + t * dx,
+      y = a.y + t * dy,
+      d = (p.x - x) ** 2 + (p.y - y) ** 2;
+    if (d < best) {
+      best = d;
+      qx = x;
+      qy = y;
+    }
+  }
+  return { d: Math.sqrt(best), x: qx, y: qy };
+}
+/** Whether a point lies in the gap of a pinch, within `reach` of both edges. */
+function pinched(track: Track, pinches: Pinch[], p: Point, reach: number) {
+  const h = track.ROAD / 2;
+  return pinches.some(
+    (q) =>
+      reachTo(track, q.a, p).d < h + reach &&
+      reachTo(track, q.b, p).d < h + reach,
+  );
+}
+/** The parts of a run whose points on `line` are clear of every pinch. */
+function unpinched(
+  track: Track,
+  pinches: Pinch[],
+  line: Point[],
+  whole: Run,
+): Run[] {
+  if (!pinches.length) return [whole];
+  const n = line.length,
+    run = whole ?? [0, n],
+    parts: Run[] = [];
+  let start = -1;
+  for (let i = run[0]; i <= run[1]; i++) {
+    const clear =
+      i < run[1] && !pinched(track, pinches, line[((i % n) + n) % n], 70);
+    if (clear && start < 0) start = i;
+    if (!clear && start >= 0) {
+      if (i - start > 2) parts.push([start, i]);
+      start = -1;
+    }
+  }
+  return parts;
+}
+/** The part of the map a pinch's median can touch, in whole pixels. */
+function pinchBox(track: Track, pinch: Pinch) {
+  const h = track.ROAD / 2,
+    { WORLD } = track,
+    box = boundsOf([...pinch.a, ...pinch.b].map((k) => track.points[k]));
+  const x = Math.max(0, Math.floor(box.x - h - PINCH_REACH)),
+    y = Math.max(0, Math.floor(box.y - h - PINCH_REACH));
+  return {
+    x,
+    y,
+    w: Math.min(WORLD.width, Math.ceil(box.x + box.w + h + PINCH_REACH)) - x,
+    h: Math.min(WORLD.height, Math.ceil(box.y + box.h + h + PINCH_REACH)) - y,
+  };
+}
+const rgb = (hex: string) =>
+  [1, 3, 5].map((k) => parseInt(hex.slice(k, k + 2), 16));
+/** Repaints the gap of each pinch as one piece of landscape: the two
+ * roads' walls run together as one concrete median down the middle of the
+ * gap and fork smoothly round a grass island as the roads part. Under it
+ * is the ground as it was before any wall was painted (`ground`). The
+ * physics walls are unchanged; only the picture is. */
+function paintPinches(
+  c: Ctx,
+  track: Track,
+  pinches: Pinch[],
+  ground: ImageData[],
+) {
+  const h = track.ROAD / 2,
+    edgeLine = WALL_GAP + 8 + 12;
+  const wall = rgb(PARK.wall),
+    top = rgb(PARK.wallTop),
+    line = rgb(PARK.line);
+  pinches.forEach((pinch, index) => {
+    const { x: x0, y: y0, w, h: H } = pinchBox(track, pinch),
+      before = ground[index].data;
+    const ea = new Float32Array(w * H),
+      eb = new Float32Array(w * H),
+      toward = new Float32Array(w * H * 2),
+      solid = new Uint8Array(w * H);
+    ea.fill(Infinity);
+    eb.fill(Infinity);
+    // The middle of each road's wall, out from its edge: where it normally
+    // stands, or on the centre of the gap once the gap is too narrow for
+    // two, eased so the two walls meet in a smooth Y.
+    const wallAt = (k: number) => {
+      const gap = ea[k] + eb[k],
+        a = WALL_GAP + 4,
+        b = gap / 2,
+        soft = 3;
+      return -soft * Math.log(Math.exp(-a / soft) + Math.exp(-b / soft));
+    };
+    // Most of the box is far from one road or the other: rule out 8 px
+    // blocks from their centres before measuring every pixel.
+    const BLOCK = 8,
+      slack = PINCH_REACH + 4 + BLOCK * 0.72;
+    const busy = (bx: number, by: number) => {
+      const p = { x: x0 + bx + BLOCK / 2, y: y0 + by + BLOCK / 2 };
+      return (
+        reachTo(track, pinch.a, p).d - h < slack &&
+        reachTo(track, pinch.b, p).d - h < slack
+      );
+    };
+    for (let by = 0; by < H; by += BLOCK)
+      for (let bx = 0; bx < w; bx += BLOCK) {
+        if (!busy(bx, by)) continue;
+        for (let y = by; y < Math.min(H, by + BLOCK); y++)
+          for (let x = bx; x < Math.min(w, bx + BLOCK); x++) {
+            const p = { x: x0 + x + 0.5, y: y0 + y + 0.5 },
+              A = reachTo(track, pinch.a, p),
+              k = y * w + x;
+            if (A.d - h > PINCH_REACH + 4) continue;
+            const B = reachTo(track, pinch.b, p);
+            ea[k] = A.d - h;
+            eb[k] = B.d - h;
+            const q = A.d < B.d ? A : B,
+              len = Math.hypot(q.x - p.x, q.y - p.y) || 1;
+            toward[k * 2] = (q.x - p.x) / len;
+            toward[k * 2 + 1] = (q.y - p.y) / len;
+            solid[k] =
+              Math.abs(Math.min(ea[k], eb[k]) - wallAt(k)) <= 4 ? 1 : 0;
+          }
+      }
+    const image = c.getImageData(x0, y0, w, H),
+      data = image.data;
+    const isSolid = (x: number, y: number) =>
+      x >= 0 && y >= 0 && x < w && y < H && solid[y * w + x] === 1;
+    const put = (k: number, colour: number[], alpha = 1) => {
+      for (let ch = 0; ch < 3; ch++)
+        data[k * 4 + ch] = Math.round(
+          data[k * 4 + ch] * (1 - alpha) + colour[ch] * alpha,
+        );
+    };
+    for (let y = 0; y < H; y++)
+      for (let x = 0; x < w; x++) {
+        const k = y * w + x,
+          a = ea[k],
+          b = eb[k];
+        if (a >= PINCH_REACH || b >= PINCH_REACH || a < 8 || b < 8) continue;
+        if (
+          track.nearest({ x: x0 + x + 0.5, y: y0 + y + 0.5 }).distance <
+          h + 8
+        )
+          continue;
+        if (solid[k]) {
+          const edge =
+            !isSolid(x - 1, y) ||
+            !isSolid(x + 1, y) ||
+            !isSolid(x, y - 1) ||
+            !isSolid(x, y + 1);
+          const tx = Math.round(x + toward[k * 2] * 2),
+            ty = Math.round(y + toward[k * 2 + 1] * 2);
+          put(k, edge ? line : !isSolid(tx, ty) ? top : wall);
+          continue;
+        }
+        // The grass and gravel as they were, except the line along the
+        // outside of each verge, which would cross the gap: the grass just
+        // beside it shows instead.
+        let g = k;
+        if (Math.abs(a - edgeLine) < 1.5 || Math.abs(b - edgeLine) < 1.5) {
+          const gx = Math.round(x + toward[k * 2] * 3),
+            gy = Math.round(y + toward[k * 2 + 1] * 3);
+          if (gx >= 0 && gy >= 0 && gx < w && gy < H) g = gy * w + gx;
+        }
+        for (let ch = 0; ch < 3; ch++) data[k * 4 + ch] = before[g * 4 + ch];
+        // The wall's shadow falls on the grass behind it, as along the lap.
+        const from = Math.min(a, b) - wallAt(k);
+        if (from > 4 && from <= 8) put(k, [22, 34, 30], 0.22);
+      }
+    c.putImageData(image, x0, y0);
+  });
 }
 /** Zebra crossings painted across a street circuit. */
 function paintCrossings(c: Ctx, track: Track) {
@@ -596,7 +915,6 @@ function paintTrackside(
   s: Shape,
   street: boolean,
   easy: boolean,
-  random: Random,
   reserved: Box[],
 ) {
   const { ROAD, nearest, layer, lengths, offsetLine } = track;
@@ -630,11 +948,13 @@ function paintTrackside(
     const startAt = lengths[s.mod(run ? run[0] : 0)],
       total = s.length(run),
       d = wallOut + (street ? 12 : 8);
+    const pitch = street ? 38 : 62,
+      reach = street ? 18 : 29;
     for (let along = 90; along < total - 140; along += 330) {
       const side = group++ % 2 ? 1 : -1,
         livery = circuitLivery(track.id);
       for (let k = 0; k < 3; k++) {
-        const at = startAt + along + k * 38;
+        const at = startAt + along + k * pitch;
         if (!ground(track.segmentAt(at))) continue;
         const centre = track.atDistance(at),
           heading = s.heading(at),
@@ -644,12 +964,16 @@ function paintTrackside(
           };
         // Both ends too: near a corner the middle can be clear while an
         // end swings over the wall.
-        const ends = [-18, 18].map((k) => ({
+        const ends = [-reach, reach].map((k) => ({
           x: p.x + Math.cos(heading) * k,
           y: p.y + Math.sin(heading) * k,
         }));
-        if (free(p, d, 18) && ends.every((e) => nearest(e).distance > d - 5)) {
-          board(c, p, heading, livery);
+        if (
+          free(p, d, reach) &&
+          ends.every((e) => nearest(e).distance > d - 5)
+        ) {
+          if (street) board(c, p, heading, livery);
+          else hoarding(c, p, heading, livery, side);
           boards.push(p);
         }
       }
@@ -657,33 +981,29 @@ function paintTrackside(
   }
 
   if (street) {
-    // Lamps both sides of every straight, with palms between them.
+    // Lamps mark the straights with the shopfront pavement open behind them.
     for (const run of straights) {
       const [from] = run ?? [0];
       const startAt = lengths[s.mod(from)],
         total = s.length(run);
-      for (let along = 40; along < total - 30; along += 70) {
+      for (let along = 110; along < total - 30; along += 140) {
         const at = startAt + along,
           i = track.segmentAt(at);
         if (!ground(i)) continue;
         const centre = track.atDistance(at),
-          heading = s.heading(at),
-          lamp = Math.round(along / 70) % 2 === 0;
+          heading = s.heading(at);
         for (const side of [-1, 1]) {
-          const d = lamp ? wallOut + 9 : wallOut + 27,
+          const d = wallOut + 9,
             normal = {
               x: -Math.sin(heading) * side,
               y: Math.cos(heading) * side,
             },
             p = { x: centre.x + normal.x * d, y: centre.y + normal.y * d };
-          if (!free(p, d, lamp ? 10 : 23)) continue;
           if (
-            !lamp &&
-            boards.some((b) => Math.hypot(b.x - p.x, b.y - p.y) < 40)
+            free(p, d, 10) &&
+            !boards.some((b) => Math.hypot(b.x - p.x, b.y - p.y) < 20)
           )
-            continue;
-          if (lamp) streetLamp(c, p, { x: -normal.x, y: -normal.y });
-          else drawPalm(c, p.x, p.y, random);
+            streetLamp(c, p, { x: -normal.x, y: -normal.y });
         }
       }
     }
@@ -694,11 +1014,27 @@ function paintTrackside(
   for (const sign of [1, -1])
     for (const run of s.runs(s.mask((i) => s.turn[i] * sign > 0.36, 70))) {
       if (!run) continue;
-      const i = s.mod(run[1]),
-        d = wallOut + 26,
-        p = offsetLine(-sign * d)[i];
-      if (!ground(i) || !free(p, d, 24)) continue;
-      marshalPost(c, p, circuitLivery(track.id));
+      const i = s.mod(run[1]);
+      if (!ground(i)) continue;
+      // The whole hut (apron, roof and flag) has to stand clear of the tyre
+      // wall, which reaches about 10 px behind the concrete; step it out
+      // from the road until it does.
+      const clear = (p: Point) => {
+        for (let fx = -22; fx <= 34; fx += 4)
+          for (let fy = -23; fy <= 20; fy += 4)
+            if (nearest({ x: p.x + fx, y: p.y + fy }).distance < wallOut + 14)
+              return false;
+        return true;
+      };
+      for (let d = wallOut + 30; d <= wallOut + 74; d += 4) {
+        const p = offsetLine(-sign * d)[i];
+        if (!clear(p)) continue;
+        if (free(p, d, 30)) {
+          marshalPost(c, p, circuitLivery(track.id));
+          reserved.push({ x: p.x - 24, y: p.y - 24, w: 58, h: 48 });
+        }
+        break;
+      }
     }
 }
 function board(c: Ctx, p: Point, angle: number, livery: Livery) {
@@ -729,31 +1065,96 @@ function streetLamp(c: Ctx, p: Point, toRoad: Point) {
   rect(c, "#3d4545", hx - 2, hy - 2, 5, 4);
   rect(c, "#f6e9a8", hx - 1, hy - 1, 3, 2);
 }
-function marshalPost(c: Ctx, p: Point, livery: Livery) {
-  const x = Math.round(p.x) - 13,
-    y = Math.round(p.y) - 10;
-  rect(c, "#b0ac94", x - 2, y + 2, 33, 25);
-  rect(c, SHADOW, x + 5, y + 6, 26, 19);
-  rect(c, "#ccd2bb", x, y, 26, 21);
-  rect(c, "#729396", x + 1, y + 12, 24, 6);
-  for (const dx of [3, 12, 21]) {
-    rect(c, "#adc0b5", x + dx, y + 12, 3, 2);
-    rect(c, "#d9d8bd", x + dx + 3, y + 12, 1, 6);
+/** A park circuit's hoarding: a long livery board on two legs, its face
+ * turned to the road. */
+function hoarding(
+  c: Ctx,
+  p: Point,
+  angle: number,
+  livery: Livery,
+  side: number,
+) {
+  // Local +y points away from the road, whichever side the board is on;
+  // the shadow is cast in world space, down and to the right.
+  const turned = turnedPanel(c, p, angle),
+    shadow = turnedPanel(c, { x: p.x + 4, y: p.y + 5 }, angle);
+  const flip =
+    (draw: typeof turned) =>
+    (colour: string, x: number, y: number, w: number, h: number) =>
+      draw(colour, x, side > 0 ? y : -y - h, w, h);
+  const panel = flip(turned),
+    cast = flip(shadow);
+  cast(SHADE.fringe, -28, -7, 56, 11);
+  cast(SHADE.core, -27, -6, 54, 9);
+  for (const lx of [-19, 16]) {
+    panel("#4c5c5c", lx, 0, 3, 7);
+    panel(METAL.rim, lx, 0, 1, 7);
   }
-  rect(c, livery.shade, x - 1, y - 1, 28, 14);
-  rect(c, livery.paint, x - 1, y - 2, 28, 12);
-  stripes(c, x + 2, y + 1, livery.trim);
-  rect(c, METAL.cream, x, y + 9, 26, 1);
-  rect(c, "#87978b", x + 29, y - 6, 2, 23);
-  pixelPolygon(c, "#5c9a68", [
-    { x: x + 31, y: y - 6 },
-    { x: x + 36, y: y - 8 },
-    { x: x + 41, y: y - 6 },
-    { x: x + 40, y: y - 1 },
-    { x: x + 35, y: y - 3 },
-    { x: x + 31, y: y - 1 },
+  panel(METAL.ink, -27, -6, 54, 9);
+  panel(livery.paint, -26, -5, 52, 6);
+  panel("rgba(255, 250, 228, 0.35)", -26, -5, 52, 1);
+  panel("rgba(30, 34, 30, 0.22)", -26, 0, 52, 1);
+  for (let row = 0; row < 5; row++) {
+    panel(livery.trim, -19 - row, -5 + row, 3, 1);
+    panel(livery.trim, -13 - row, -5 + row, 3, 1);
+  }
+  panel(METAL.cream, -4, -4, 24, 2);
+  panel(METAL.cream, -4, -1, 15, 1);
+  panel(METAL.rim, -27, -7, 54, 1);
+}
+/** A marshal's hut: a pitched roof in the circuit livery over a glazed
+ * front, on a concrete apron with a flag pole and an extinguisher. */
+function marshalPost(c: Ctx, p: Point, livery: Livery) {
+  const x = Math.round(p.x) - 18,
+    y = Math.round(p.y) - 14;
+  slab(c, x - 4, y - 4, 46, 38, "#b9b6a0", "rgba(255,250,228,0.4)");
+  for (let k = 0; k < 40; k++)
+    rect(
+      c,
+      k % 2 ? "#aeab95" : "#c4c1aa",
+      x - 2 + ((k * 37) % 42),
+      y - 2 + ((k * 23) % 34),
+      2,
+      1,
+    );
+  softShadow(c, x, y, 34, 26, 4, 5);
+  // The front wall with its window, under the eave.
+  rect(c, "#d9d6bf", x + 1, y + 17, 32, 9);
+  rect(c, "#3f5a5f", x + 4, y + 19, 26, 5);
+  rect(c, "#8db0b0", x + 5, y + 19, 9, 1);
+  rect(c, "#8db0b0", x + 5, y + 20, 1, 3);
+  rect(c, "#b6b3a0", x + 1, y + 25, 32, 1);
+  // The roof: a lit near slope, a shaded far slope and a cream ridge.
+  rect(c, livery.shade, x - 1, y, 36, 8);
+  rect(c, livery.paint, x - 1, y + 8, 36, 10);
+  rect(c, "rgba(255, 248, 226, 0.22)", x - 1, y + 8, 36, 2);
+  rect(c, "rgba(30, 34, 30, 0.18)", x - 1, y + 16, 36, 2);
+  rect(c, METAL.cream, x - 1, y + 7, 36, 2);
+  for (let k = 3; k < 34; k += 5) {
+    rect(c, "rgba(30, 34, 30, 0.12)", x + k, y, 1, 7);
+    rect(c, "rgba(30, 34, 30, 0.12)", x + k, y + 9, 1, 8);
+  }
+  stripes(c, x + 13, y + 10, livery.trim);
+  // A flag pole at the corner and a red extinguisher by the door.
+  rect(c, SHADE.core, x + 39, y - 4, 2, 30);
+  rect(c, "#7f8f86", x + 37, y - 7, 2, 32);
+  rect(c, METAL.rim, x + 37, y - 7, 1, 32);
+  pixelPolygon(c, "#4f9161", [
+    { x: x + 39, y: y - 7 },
+    { x: x + 46, y: y - 9 },
+    { x: x + 52, y: y - 7 },
+    { x: x + 51, y: y + 1 },
+    { x: x + 45, y: y - 1 },
+    { x: x + 39, y: y + 1 },
   ]);
-  rect(c, "#9bbc86", x + 33, y - 6, 3, 1);
+  pixelPolygon(c, "rgba(255,250,228,0.28)", [
+    { x: x + 39, y: y - 7 },
+    { x: x + 46, y: y - 9 },
+    { x: x + 46, y: y - 6 },
+    { x: x + 39, y: y - 4 },
+  ]);
+  rect(c, "#bd4c42", x - 2, y + 27, 4, 5);
+  rect(c, "#e58a7d", x - 2, y + 27, 1, 3);
 }
 
 function paintPad(c: Ctx, pad: Pad) {
@@ -909,7 +1310,7 @@ function paintTrees(c: Ctx, track: Track, random: Random, reserved: Box[]) {
   const plants: Plant[] = [];
   const area = WORLD.width * WORLD.height;
   const gauss = () => random() + random() + random() - 1.5;
-  for (let k = 0; k < area / 52000; k++) {
+  for (let k = 0; k < area / 42000; k++) {
     let x = 0,
       y = 0,
       found = false;
@@ -943,6 +1344,33 @@ function paintTrees(c: Ctx, track: Track, random: Random, reserved: Box[]) {
         by = y + Math.sin(a) * (spread + 6);
       if (ok(bx, by, 8))
         plants.push({ x: bx, y: by, r: 4 + random() * 3, kind: "bush" });
+    }
+  }
+  // Shrubs and the odd small tree along the edges of built lots, so yards,
+  // stands and car parks sit in the planting instead of on bare grass.
+  for (const b of reserved) {
+    if (b.w * b.h < 6000) continue;
+    const round = 2 * (b.w + b.h);
+    for (let t = random() * 12; t < round; t += 14 + random() * 16) {
+      if (random() < 0.4) continue;
+      const tree = random() < 0.2,
+        r = tree ? 11 + random() * 3 : 4 + random() * 2.5,
+        out = r + 5 + random() * 5;
+      const [x, y] =
+        t < b.w
+          ? [b.x + t, b.y - out]
+          : t < b.w + b.h
+            ? [b.x + b.w + out, b.y + t - b.w]
+            : t < 2 * b.w + b.h
+              ? [b.x + 2 * b.w + b.h - t, b.y + b.h + out]
+              : [b.x - out, b.y + round - t];
+      if (ok(x, y, r))
+        plants.push({
+          x,
+          y,
+          r,
+          kind: tree ? (random() < 0.2 ? "autumn" : "leaf") : "bush",
+        });
     }
   }
   for (let k = 0; k < area / 90000; k++) {
@@ -1042,101 +1470,155 @@ export function paintDeck(c: Ctx, track: Track, easy: boolean) {
   }
 }
 
-/** City blocks for a street circuit: streets and pavements on a grid, with
- * buildings, courtyards, parks and car parks clear of the circuit, and
- * paved plazas with palms where the circuit runs close. */
+/** Valencia’s street network, public squares and attached commercial blocks. */
 function paintCity(c: Ctx, track: Track, random: Random, reserved: Box[]) {
-  const { WORLD, ROAD, nearest } = track;
-  const clear = ROAD / 2 + WALL_GAP + 8 + 30,
-    BLOCK = { width: 236, height: 212, street: 30 };
-  rect(c, "#6f7471", 0, 0, WORLD.width, WORLD.height);
-  for (let x = 20; x < WORLD.width; x += BLOCK.width)
-    for (let y = 0; y < WORLD.height; y += 26)
-      rect(c, "#a5a79f", x + BLOCK.street / 2 - 1, y, 2, 12);
-  for (let y = 20; y < WORLD.height; y += BLOCK.height)
-    for (let x = 0; x < WORLD.width; x += 26)
-      rect(c, "#a5a79f", x, y + BLOCK.street / 2 - 1, 12, 2);
-  const occupied = (x: number, y: number, w: number, h: number) =>
-    reserved.some(
-      (r) =>
-        x < r.x + r.w + 6 &&
-        x + w > r.x - 6 &&
-        y < r.y + r.h + 6 &&
-        y + h > r.y - 6,
-    );
-  const free = (x: number, y: number, w: number, h: number) => {
-    for (let i = 0; i <= 3; i++)
-      for (let j = 0; j <= 3; j++)
-        if (
-          nearest({ x: x + (w * i) / 3, y: y + (h * j) / 3 }).distance < clear
-        )
-          return false;
-    return !occupied(x, y, w, h);
-  };
-  const streetTrees: Point[] = [];
-  for (
-    let bx = 20 + BLOCK.street - BLOCK.width;
-    bx < WORLD.width;
-    bx += BLOCK.width
-  )
-    for (
-      let by = 20 + BLOCK.street - BLOCK.height;
-      by < WORLD.height;
-      by += BLOCK.height
-    ) {
-      const bw = BLOCK.width - BLOCK.street,
-        bh = BLOCK.height - BLOCK.street;
-      // Pavement with a kerb line round the block.
-      rect(c, "#8b8d87", bx, by, bw, bh);
-      rect(c, "#b2b3ab", bx + 1, by + 1, bw - 2, bh - 2);
-      const x = bx + 9,
-        y = by + 9,
-        w = bw - 18,
-        h = bh - 18;
-      if (random() < 0.55)
-        for (let tx = bx + 14; tx < bx + bw - 8; tx += 30) {
-          streetTrees.push({ x: tx, y: by + 4 });
-          streetTrees.push({ x: tx, y: by + bh - 5 });
-        }
-      const roll = random();
-      if (roll < 0.4 && free(x, y, w, h)) {
-        if (roll < 0.3) courtyard(c, x, y, w, h, random);
-        else park(c, x, y, w, h, random);
-        continue;
+  const { WORLD, ROAD } = track;
+  const pavement = "#bcb8a7";
+  rect(c, pavement, 0, 0, WORLD.width, WORLD.height);
+  speckle(c, random, { x: 0, y: 0, w: WORLD.width, h: WORLD.height }, 110, [
+    "#b7b6a9",
+    "#c0bcae",
+  ]);
+  // The boulevard pavement and the side-street sidewalks run underneath
+  // adjoining façades, leaving planted islands where neither street reaches.
+  const boulevard = ROAD / 2 + WALL_GAP + 115;
+  band(c, track, -boulevard, boulevard, pavement);
+  // Side streets lead to actual junctions on the lap. Their frontages share
+  // the same layout rules as the racing street, with narrower pavements.
+  const streets = [
+    [
+      [0, 520],
+      [520, 520],
+      [865, 830],
+      [865, 1478],
+    ],
+    [
+      [0, 1060],
+      [440, 1060],
+      [790, 1170],
+      [1420, 1170],
+      [1950, 1478],
+      [1950, 1760],
+    ],
+    [
+      [520, -30],
+      [520, 520],
+      [1170, 560],
+    ],
+    [
+      [0, 180],
+      [520, 180],
+      [920, 280],
+      [1280, 414],
+    ],
+    [
+      [920, 280],
+      [920, -20],
+    ],
+    [
+      [1390, 747],
+      [1510, 540],
+      [1820, 515],
+    ],
+    [
+      [1780, -20],
+      [1780, 246],
+    ],
+    [
+      [2194, 1014],
+      [2400, 1014],
+      [2674, 790],
+    ],
+    [
+      [2400, 1014],
+      [2430, 1230],
+    ],
+    [
+      [2930, 1014],
+      [3260, 1060],
+    ],
+    [
+      [2505, 318],
+      [2600, 120],
+      [3260, 120],
+    ],
+    [
+      [1240, 1478],
+      [1240, 1740],
+    ],
+  ];
+  for (const [width, colour] of [
+    [142, pavement],
+    [36, "#a7a797"],
+    [25, "#93968c"],
+    [23, "#747b76"],
+  ] as const) {
+    if (width === 36) {
+      // One uninterrupted run of limestone flags serves the whole shop row.
+      for (let y = 0; y < WORLD.height; y += 18) {
+        rect(c, "#b2afa1", 0, y, WORLD.width, 1);
+        for (let x = y % 36 ? 14 : 0; x < WORLD.width; x += 29)
+          rect(c, "#b4b1a3", x, y, 1, 18);
       }
-      // Otherwise four smaller lots. Those the circuit runs close to are
-      // paved squares, which the circuit's own pavement then meets.
-      const hw = (w - 6) / 2,
-        hh = (h - 6) / 2;
-      for (const qx of [x, x + hw + 6])
-        for (const qy of [y, y + hh + 6]) {
-          const kind = random();
-          if (occupied(qx, qy, hw, hh)) {
-            // An entrance concourse around the stands. Benches and people
-            // only occupy the exposed paving, clear of the canopy footprint.
-            rect(c, "#bfb8a5", qx, qy, hw, hh);
-            for (let py = qy + 7; py < qy + hh - 5; py += 16) {
-              rect(c, "#b0a998", qx, py, hw, 1);
-              if (occupied(qx + 7, py, 24, 5) || random() < 0.35) continue;
-              rect(c, SHADOW, qx + 9, py + 2, 12, 3);
-              rect(c, "#896e55", qx + 7, py, 12, 3);
-              spectator(
-                c,
-                qx + 23,
-                py + 1,
-                pick(random, CROWD),
-                pick(random, HEADS),
-              );
-            }
-          } else if (!free(qx, qy, hw, hh)) plaza(c, qx, qy, hw, hh, random);
-          else if (kind < 0.1) carPark(c, qx, qy, hw, hh, random);
-          else if (kind < 0.18) park(c, qx, qy, hw, hh, random);
-          else building(c, qx, qy, hw, hh, random);
-        }
     }
-  for (const t of streetTrees)
-    if (!occupied(t.x - 13, t.y - 13, 26, 26) && nearest(t).distance > clear)
-      drawTree(c, t.x, t.y, 10, random);
+    c.strokeStyle = colour;
+    c.lineWidth = width;
+    c.lineJoin = "round";
+    for (const street of streets) {
+      c.beginPath();
+      street.forEach(([x, y], i) => (i ? c.lineTo(x, y) : c.moveTo(x, y)));
+      c.stroke();
+    }
+  }
+  c.save();
+  c.lineWidth = 1;
+  c.strokeStyle = "#bbc0b0";
+  c.setLineDash([8, 14]);
+  for (const street of streets) {
+    c.beginPath();
+    street.forEach(([x, y], i) => (i ? c.lineTo(x, y) : c.moveTo(x, y)));
+    c.stroke();
+  }
+  c.restore();
+  // Cut the circuit, secondary streets and public squares out of a common
+  // roof footprint. Fronts on a bend follow the same curve as its pavement.
+  const land = document.createElement("canvas");
+  land.width = Math.ceil(WORLD.width / 2);
+  land.height = Math.ceil(WORLD.height / 2);
+  const mask = land.getContext("2d", { willReadFrequently: true })!;
+  mask.scale(0.5, 0.5);
+  rect(mask, "#fff", 0, 0, WORLD.width, WORLD.height);
+  mask.globalCompositeOperation = "destination-out";
+  const clear = ROAD / 2 + WALL_GAP + 90;
+  mask.lineCap = "round";
+  mask.lineJoin = "round";
+  mask.lineWidth = clear * 2;
+  mask.beginPath();
+  track.points.forEach((p, i) =>
+    i ? mask.lineTo(p.x, p.y) : mask.moveTo(p.x, p.y),
+  );
+  mask.closePath();
+  mask.stroke();
+  mask.lineWidth = 77;
+  for (const street of streets) {
+    mask.beginPath();
+    street.forEach(([x, y], i) => (i ? mask.lineTo(x, y) : mask.moveTo(x, y)));
+    mask.stroke();
+  }
+  for (const b of reserved)
+    rect(mask, "#fff", b.x - 14, b.y - 24, b.w + 28, b.h + 40);
+  const squares = [
+    { x: 1324, y: 515, w: 116, h: 62, paint: park },
+    { x: 2324, y: 820, w: 118, h: 78, paint: plaza },
+    { x: 640, y: 314, w: 130, h: 100, paint: courtyard },
+    { x: 260, y: 654, w: 126, h: 90, paint: carPark },
+    { x: 45, y: 36, w: 90, h: 68, paint: building },
+  ];
+  for (const b of squares) {
+    rect(mask, "#fff", b.x - 10, b.y - 26, b.w + 20, b.h + 36);
+    b.paint(c, b.x, b.y, b.w, b.h, random);
+  }
+  drawCityBlocks(c, mask, random);
 }
 
 function building(

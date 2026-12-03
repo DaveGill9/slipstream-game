@@ -9,6 +9,7 @@ import {
   CATCH_UP,
   driftLevel,
   tyreSlip,
+  tyreGripExcess,
 } from "./simulation.ts";
 import { tracks, LAYER } from "./track.ts";
 const {
@@ -333,6 +334,27 @@ test("a boost pad pushes a kart past its normal top speed for about a second", (
   assert.ok(peak <= tuning.topSpeed * BOOST.speedCap);
   s.destroy();
 });
+test("normal steering responds immediately at speed while deliberate drift still eases in", () => {
+  function firstTurn(speed, drift) {
+    const s = new Simulation(1, new Set([0]), tracks.foundry);
+    const { body } = s.karts[0];
+    Matter.Body.setPosition(body, { x: 1120, y: 1290 });
+    Matter.Body.setVelocity(body, { x: speed / 13, y: 0 });
+    s.step({ throttle: 1, steer: 1, drift });
+    const turning = body.angularVelocity;
+    s.step(idle);
+    const released = body.angularVelocity;
+    s.destroy();
+    return { turning, released };
+  }
+  const cruising = firstTurn(67, false);
+  assert.ok(cruising.turning > 0.03);
+  assert.equal(firstTurn(90, false).turning, cruising.turning);
+  assert.ok(cruising.released < cruising.turning * 0.22);
+  const drifting = firstTurn(90, true);
+  assert.ok(drifting.turning > 0.006 && drifting.turning < 0.012);
+});
+
 test("fast turns can saturate the tyres, and lifting or countersteering catches the slide", () => {
   function turn({ easy = false, steer = 1, boost = 0, recover = null } = {}) {
     const s = new Simulation(1, new Set([0]), tracks.foundry, LAPS, false, easy);
@@ -346,14 +368,15 @@ test("fast turns can saturate the tyres, and lifting or countersteering catches 
     if (!boost) assert.equal(k.boost, 0);
     if (recover)
       for (let i = 0; i < 12; i++) s.step(recover(i));
-    const after = tyreSlip(k.body);
+    const after = tyreSlip(k.body), excess = tyreGripExcess(k);
     s.destroy();
-    return { slip, after };
+    return { slip, after, excess };
   }
   const held = turn({ recover: () => ({ ...idle, throttle: 1, steer: 1 }) });
   const lifted = turn({ recover: () => ({ ...idle, steer: 1 }) });
   assert.ok(held.slip > turn({ steer: 0.7 }).slip + 0.04);
-  assert.ok(lifted.after < held.after * 0.8);
+  assert.ok(held.excess > 0.01, "holding full throttle keeps the tyres saturated");
+  assert.equal(lifted.excess, 0, "lifting restores traction with full steering held");
   const caught = turn({
     boost: 0.8,
     recover: (i) => ({ ...idle, steer: i < 5 ? -0.65 : 0 }),
