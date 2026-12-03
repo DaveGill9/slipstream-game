@@ -45,6 +45,7 @@ import {
   COUNTDOWN,
   driftLevel,
   tyreSlip,
+  tyreGripExcess,
   type Input,
   type Kart,
 } from "./simulation";
@@ -1466,11 +1467,13 @@ class Race extends Phaser.Scene {
     this.bridgeMarks?.clear();
   }
   skidIntensity(k: Kart) {
-    if (k.body.speed <= 2 || k.resetRemaining || (this.sim.easy && !k.input.drift))
-      return 0;
-    const threshold = k.input.drift ? 0.055 : 0.13;
-    const speed = k.input.drift ? 1 : Phaser.Math.Clamp(k.body.speed - 4, 0, 1);
-    return speed * Phaser.Math.Clamp((tyreSlip(k.body) - threshold) / 0.16, 0, 1);
+    if (k.body.speed <= 2 || k.resetRemaining) return 0;
+    if (k.input.drift)
+      return Phaser.Math.Clamp((tyreSlip(k.body) - 0.055) / 0.16, 0, 1);
+    if (this.sim.easy || k.near.distance > this.track.ROAD / 2) return 0;
+    // The sharper steering naturally produces a little slip below the limit.
+    // Save the squeal and marks for the point where the tyres actually give.
+    return Phaser.Math.Clamp(tyreGripExcess(k) / 0.13, 0, 1);
   }
   drawSkid(
     k: Kart,

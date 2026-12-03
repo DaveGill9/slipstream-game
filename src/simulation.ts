@@ -100,23 +100,34 @@ export const tuning = {
   topSpeed: 7.95,
   braking: 0.0009,
   steering: 0.042,
-  fastSteering: 0.7,
+  fastSteering: 1,
   grip: 0.2,
-  lateralGrip: 0.14,
+  lateralGrip: 0.22,
   driftGrip: 0.035,
   recovery: 0.035,
   bounce: 0.25,
-  angularDamping: 0.25,
+  angularDamping: 0.8,
 };
 const FULL_LOCK_SPEED = 2.3;
-export const DRIFT_STEERING = 1.2;
+const DRIFT_STEERING = 1.2;
+const DRIFT_FAST_STEERING = 0.7;
+const DRIFT_STEERING_RESPONSE = 0.25;
 
-/** Full steering at low speed, easing off toward the on-road cruising limit. */
-export function steeringLimit(speed: number, powerLimit: number) {
+/** Max turn rate at this speed. Drifting keeps its gentler steering. */
+export function steeringLimit(speed: number, powerLimit: number, drift = false) {
   // With road drag the engine's taper limit is higher than cruising speed.
   const range = Math.max(0.1, powerLimit * 0.78 - FULL_LOCK_SPEED);
   const fast = Math.min(1, Math.max(0, (speed - FULL_LOCK_SPEED) / range));
-  return tuning.steering * (1 + (tuning.fastSteering - 1) * fast);
+  const highSpeedShare = drift ? DRIFT_FAST_STEERING : tuning.fastSteering;
+  return (
+    tuning.steering *
+    (drift ? DRIFT_STEERING : 1) *
+    (1 + (highSpeedShare - 1) * fast)
+  );
+}
+
+export function steeringResponse(drift: boolean) {
+  return drift ? DRIFT_STEERING_RESPONSE : tuning.angularDamping;
 }
 
 /** Sideways speed the tyres can scrub per step. Low speed leaves more grip. */
@@ -135,8 +146,18 @@ export function tyreSlip(body: Matter.Body) {
     : 0;
 }
 
-/** Keep extra inertia from extending collision spin beyond full lock. */
-export function steeringMomentum(angularVelocity: number) {
+/** Lateral grip demand beyond the available grip, measured at the current pose. */
+export function tyreGripExcess(k: Kart) {
+  const { angle, velocity } = k.body;
+  const c = Math.cos(angle), s = Math.sin(angle);
+  const forward = velocity.x * c + velocity.y * s;
+  const lateral = Math.abs(velocity.y * c - velocity.x * s);
+  return Math.max(0, lateral * k.grip - lateralGripLimit(forward, k.input.throttle));
+}
+
+/** The slower drift response needs a cap on carried collision spin. */
+export function steeringMomentum(angularVelocity: number, drift: boolean) {
+  if (!drift) return angularVelocity;
   const limit = tuning.steering * DRIFT_STEERING;
   return Math.max(-limit, Math.min(limit, angularVelocity));
 }
@@ -474,19 +495,19 @@ export class Simulation {
         n.distance > ROAD / 2 && Math.abs(k.input.throttle) > 0.1 ? 0.22 : 0;
       const rollingSteer = Math.min(1, Math.abs(forward) / FULL_LOCK_SPEED);
       // A kart pinned against a wall still needs to turn promptly to get free.
+      const turnResponse = steeringResponse(k.input.drift);
       const response =
         wallRecovery > rollingSteer
-          ? Math.max(0.8, tuning.angularDamping)
-          : tuning.angularDamping;
+          ? Math.max(0.8, turnResponse)
+          : turnResponse;
       const steering =
         k.input.steer *
-        steeringLimit(Math.abs(forward), topSpeed) *
+        steeringLimit(Math.abs(forward), topSpeed, k.input.drift) *
         Math.max(wallRecovery, rollingSteer) *
-        Math.sign(forward || 1) *
-        (k.input.drift ? DRIFT_STEERING : 1);
+        Math.sign(forward || 1);
       Matter.Body.setAngularVelocity(
         b,
-        steeringMomentum(b.angularVelocity) * (1 - response) +
+        steeringMomentum(b.angularVelocity, k.input.drift) * (1 - response) +
           (steering + oversteer) * response,
       );
       if (this.easy) this.guardRail(k);

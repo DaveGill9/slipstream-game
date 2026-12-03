@@ -117,6 +117,35 @@ export function pixelPolygon(c: Ctx, colour: string, points: Point[]) {
   }
 }
 
+// One spacing index per ground texture (or isolated city lot). Nearby cells
+// cover every crown, including the widest palms and mature shade trees.
+const plantings = new WeakMap<
+  Ctx,
+  Map<string, { x: number; y: number; r: number }[]>
+>();
+export function resetPlantings(c: Ctx) {
+  plantings.set(c, new Map());
+}
+function plant(c: Ctx, x: number, y: number, r: number) {
+  if (!plantings.has(c)) resetPlantings(c);
+  const cells = plantings.get(c)!;
+  const ix = Math.floor(x / 64),
+    iy = Math.floor(y / 64);
+  for (let i = ix - 1; i <= ix + 1; i++)
+    for (let j = iy - 1; j <= iy + 1; j++)
+      if (
+        cells
+          .get(i + "," + j)
+          ?.some((p) => Math.hypot(x - p.x, y - p.y) < r + p.r + 3)
+      )
+        return false;
+  const key = ix + "," + iy;
+  const cell = cells.get(key) ?? [];
+  cell.push({ x, y, r });
+  cells.set(key, cell);
+  return true;
+}
+
 /** Overlapping boughs, with small leaf groups on the sunlit northwest face. */
 export function drawTree(
   c: Ctx,
@@ -126,6 +155,7 @@ export function drawTree(
   random: Random = Math.random,
   palette: readonly string[] = LEAVES,
 ) {
+  if (!plant(c, x, y, r * 1.15)) return;
   const turn = random() * Math.PI * 2;
   const boughs = Array.from({ length: 7 }, (_, i) => {
     const a = turn + (i * Math.PI * 2) / 7;
@@ -179,6 +209,7 @@ export function drawPine(
   r = 13,
   random: Random = Math.random,
 ) {
+  if (!plant(c, x, y, r * 1.2)) return;
   disc(c, SHADOW, x + r * 0.27, y + r * 0.42, r * 0.84);
   const turn = random() * Math.PI * 2;
   for (let tier = 0; tier < 3; tier++) {
@@ -221,6 +252,7 @@ export function drawPalm(
   y: number,
   random: Random = Math.random,
 ) {
+  if (!plant(c, x, y, 24)) return;
   const turn = random() * Math.PI * 2;
   disc(c, "rgba(49,65,43,0.18)", x + 5, y + 6, 9);
   rect(c, "#9c8059", x + 1, y + 1, 4, 6);
@@ -255,6 +287,7 @@ export function drawPalm(
   rect(c, "#b99865", x - 2, y - 2, 3, 3);
 }
 export function drawBush(c: Ctx, x: number, y: number, r = 5) {
+  if (!plant(c, x, y, r * 1.3)) return;
   disc(c, SHADOW, x + 1, y + 2, r);
   disc(c, "#536d44", x, y, r);
   disc(c, "#637e4c", x - r * 0.5, y - 1, r * 0.72);
