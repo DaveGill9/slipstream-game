@@ -82,9 +82,11 @@ const PARK = {
   gravel: "#c4b282",
   gravelDots: ["#b19e6e", "#d3c497", "#a89463"],
   wall: "#b4bdb0",
-  wallTop: "#dde3d8",
-  line: "#3e524a",
+  wallTop: "#f2f4ec",
+  line: "#24332f",
 };
+/** The shadow a park circuit's concrete wall casts on the grass. */
+const PARK_WALL_SHADOW = "rgba(22, 34, 30, 0.35)";
 const STREET = {
   pavement: "#aaaba3",
   runoff: "#636a68",
@@ -112,6 +114,16 @@ export const deckReach = (track: Track) => track.ROAD / 2 + WALL_GAP + 8 + 46;
 /** Size of the square texture the bridge deck is painted on. */
 export const deckSize = (track: Track) =>
   Math.ceil((deckReach(track) + track.ROAD / 2 + WALL_GAP + 40) * 2);
+/** The world position of the deck texture's top-left corner: on an even
+ * pixel, so its 2 px details line up with the road's underneath. */
+export const deckCorner = (track: Track) => {
+  const half = deckSize(track) / 2,
+    { x, y } = track.bridge!;
+  return {
+    x: 2 * Math.floor((x - half) / 2),
+    y: 2 * Math.floor((y - half) / 2),
+  };
+};
 
 /** Shape of the road, worked out once per track. */
 function shape(track: Track) {
@@ -263,8 +275,8 @@ function speckle(
     rect(
       c,
       pick(random, colours),
-      area.x + random() * area.w,
-      area.y + random() * area.h,
+      snap(area.x + random() * area.w),
+      snap(area.y + random() * area.h),
       size,
       size,
     );
@@ -276,6 +288,27 @@ const boundsOf = (points: Point[]): Box => {
     y = Math.min(...ys);
   return { x, y, w: Math.max(...xs) - x, h: Math.max(...ys) - y };
 };
+
+/** World px per art pixel of the details (kerb blocks, tyres, specks,
+ * line widths): 2 on park circuits (`chunky`), 1 on street ones. */
+let unit = 1;
+/** A line width or dash length in world px, kept to whole art pixels. */
+const px = (w: number) =>
+  unit === 1 ? w : Math.max(unit, Math.round(w / unit) * unit);
+/** A coordinate on the art-pixel grid. */
+const snap = (v: number) => Math.round(v / unit) * unit;
+/** Paints with chunky details: the shapes stay smooth at full resolution,
+ * but lines, blocks and specks come in 2 px steps like the props. */
+function chunky(paint: () => void) {
+  unit = 2;
+  try {
+    paint();
+  } finally {
+    unit = 1;
+  }
+}
+/** How far inside an edge a 1-art-pixel line is centred to lie within it. */
+const inset = () => (unit === 1 ? 0 : unit / 2);
 
 /** Paints a whole track: ground, scenery, road, barriers and dressing. */
 export function paintTrack(c: Ctx, track: Track, easy: boolean) {
@@ -300,6 +333,29 @@ export function paintTrack(c: Ctx, track: Track, easy: boolean) {
 
   // Everything inside the outer verge is redrawn on top, so scenery that
   // strays towards the road gets a clean edge instead of touching a wall.
+  // Park circuits use chunky 2 px details, like the props.
+  if (street) paintCourse(c, track, s, random, easy);
+  else chunky(() => paintCourse(c, track, s, random, easy));
+  paintTrackside(c, track, s, street, easy, reserved);
+
+  for (const g of grandstands) paintGrandstand(c, track, g, random);
+  if (sign) paintCircuitSign(c, sign, name, track.id, street);
+  if (!street) paintTrees(c, track, random, reserved);
+  if (track.bridge) paintBridgeShadow(c, track, easy);
+}
+
+/** The verges, gravel, walls, road, kerbs, tyre walls and road markings:
+ * everything inside the outer verge. */
+function paintCourse(
+  c: Ctx,
+  track: Track,
+  s: Shape,
+  random: Random,
+  easy: boolean,
+) {
+  const { WORLD, ROAD, START } = track;
+  const h = ROAD / 2,
+    street = track.theme === "street";
   const wallOut = h + WALL_GAP + 8;
   if (street) {
     const pave = wallOut + 28;
@@ -326,7 +382,13 @@ export function paintTrack(c: Ctx, track: Track, easy: boolean) {
     );
     for (const run of mown) band(c, track, -verge, verge, PARK.stripe, run);
     for (const side of [-1, 1])
-      stroke(c, track, side * verge, 1, "rgba(40, 60, 40, 0.25)");
+      stroke(
+        c,
+        track,
+        side * (verge - inset()),
+        px(1),
+        "rgba(40, 60, 40, 0.25)",
+      );
     paintGravel(c, track, s, random);
   }
   // The ground in the gap of each pinch, before any wall is painted, so the
@@ -346,44 +408,45 @@ export function paintTrack(c: Ctx, track: Track, easy: boolean) {
   c.save();
   band(c, track, -h, h, ASPHALT);
   c.clip();
-  speckle(c, random, { x: 0, y: 0, w: WORLD.width, h: WORLD.height }, 140, [
-    "#4b5251",
-    "#3f4747",
-    "#495050",
-  ]);
+  speckle(
+    c,
+    random,
+    { x: 0, y: 0, w: WORLD.width, h: WORLD.height },
+    140 * unit * unit,
+    ["#4b5251", "#3f4747", "#495050"],
+    unit,
+  );
   c.restore();
   for (const side of [-1, 1])
-    stroke(c, track, side * (h - 4), 2, "rgba(226, 224, 205, 0.75)");
+    stroke(c, track, side * (h - 3 - unit), 2, "rgba(226, 224, 205, 0.75)");
   if (!easy) paintKerbs(c, track, s);
-  stroke(c, track, 0, 1, "#939887", null, [12, 22]);
+  stroke(c, track, 0, px(1), "#939887", null, [px(12), px(22)]);
   if (street) paintCrossings(c, track);
-  if (!easy) paintBarrierDressing(c, track, s, street, pinches);
   paintPinches(c, track, pinches, ground);
-  paintTrackside(c, track, s, street, easy, reserved);
+  if (!easy) paintBarrierDressing(c, track, s, street, pinches);
 
   // Start line, grid and boost pads.
+  const check = px(5);
   for (let x = 0; x < 3; x++)
     for (let y = 0; y < 16; y++)
       rect(
         c,
         (x + y) % 2 ? "#e9e8d4" : "#243634",
-        START.x + x * 5,
-        START.y - 64 + y * 8,
-        5,
+        snap(START.x) + x * check,
+        snap(START.y - 64) + y * 8,
+        check,
         8,
       );
   for (let i = 0; i < MAX_KARTS; i++) {
-    const { x, y } = track.gridPosition(i);
-    rect(c, "#d6d7cc", x + 10, y - 11, 2, 22);
-    rect(c, "#d6d7cc", x - 6, y - 11, 16, 1);
-    rect(c, "#d6d7cc", x - 6, y + 10, 16, 1);
+    const p = track.gridPosition(i),
+      x = snap(p.x),
+      y = snap(p.y);
+    const top = y - 10 - unit;
+    rect(c, "#d6d7cc", x + 10, top, 2, 20 + 2 * unit);
+    rect(c, "#d6d7cc", x - 6, top, 16, unit);
+    rect(c, "#d6d7cc", x - 6, y + 10, 16, unit);
   }
   for (const pad of track.pads) paintPad(c, pad);
-
-  for (const g of grandstands) paintGrandstand(c, track, g, random);
-  if (sign) paintCircuitSign(c, sign, name, track.id, street);
-  if (!street) paintTrees(c, track, random, reserved);
-  if (track.bridge) paintBridgeShadow(c, track, easy);
 }
 
 function paintCircuitSign(
@@ -511,7 +574,7 @@ function paintGravel(c: Ctx, track: Track, s: Shape, random: Random) {
       c.fill();
       c.save();
       c.clip();
-      speckle(c, random, boundsOf(pts), 5, PARK.gravelDots);
+      speckle(c, random, boundsOf(pts), 5 * unit * unit, PARK.gravelDots, unit);
       c.restore();
     }
   }
@@ -524,9 +587,12 @@ function paintWalls(c: Ctx, track: Track, street: boolean) {
   for (const side of [-1, 1]) {
     const a = side * (h + WALL_GAP),
       b = side * (h + WALL_GAP + 8);
-    stroke(c, track, side * (h + WALL_GAP + 10), 4, "rgba(22, 34, 30, 0.22)");
+    // Park walls cast a firmer shadow so they stand out from the grass.
+    if (street)
+      stroke(c, track, side * (h + WALL_GAP + 10), 4, "rgba(22, 34, 30, 0.22)");
+    else stroke(c, track, side * (h + WALL_GAP + 11), 6, PARK_WALL_SHADOW);
     band(c, track, a, b, w.wall);
-    stroke(c, track, side * (h + WALL_GAP + 1.5), 2, w.wallTop);
+    stroke(c, track, side * (h + WALL_GAP + 1.5 * unit), 2, w.wallTop);
     // Joints between the concrete blocks.
     stroke(
       c,
@@ -535,10 +601,11 @@ function paintWalls(c: Ctx, track: Track, street: boolean) {
       8,
       "rgba(40, 55, 50, 0.3)",
       null,
-      [1, 23],
+      [px(1), 24 - px(1)],
     );
-    stroke(c, track, a, 1, w.line);
-    stroke(c, track, b, 1, w.line);
+    // The outlines sit just inside the wall, a whole art pixel wide.
+    stroke(c, track, a + side * inset(), px(1), w.line);
+    stroke(c, track, b - side * inset(), px(1), w.line);
   }
 }
 
@@ -549,8 +616,8 @@ function paintRails(c: Ctx, track: Track) {
     stroke(c, track, side * (h + 10), 4, "rgba(22, 34, 30, 0.22)");
     stroke(c, track, side * (h + 4), 8, RAIL[0]);
     stroke(c, track, side * (h + 4), 8, RAIL[1], null, [12, 12]);
-    stroke(c, track, side * h, 1, "#40574e");
-    stroke(c, track, side * (h + 8), 1, "#40574e");
+    stroke(c, track, side * (h + inset()), px(1), "#40574e");
+    stroke(c, track, side * (h + 8 - inset()), px(1), "#40574e");
   }
 }
 
@@ -559,9 +626,11 @@ function paintKerbs(c: Ctx, track: Track, s: Shape) {
   const h = track.ROAD / 2;
   for (const run of s.runs(s.mask((i) => Math.abs(s.turn[i]) > 0.2, 45)))
     for (const side of [-1, 1]) {
-      stroke(c, track, side * (h + 3), 8, KERB[0], run);
-      stroke(c, track, side * (h + 3), 8, KERB[1], run, [9, 9]);
-      stroke(c, track, side * (h + 7), 1, "rgba(30, 40, 40, 0.4)", run);
+      // On the 2 px grid the kerb starts at the road edge, on a whole pixel.
+      const at = side * (h + 2 + unit);
+      stroke(c, track, at, 8, KERB[0], run);
+      stroke(c, track, at, 8, KERB[1], run, [px(9), px(9)]);
+      stroke(c, track, side * (h + 7), px(1), "rgba(30, 40, 40, 0.4)", run);
     }
 }
 
@@ -601,25 +670,33 @@ function paintBarrierDressing(
       const mid = track.offsetLine(side * (base + 9));
       for (const part of unpinched(track, pinches, mid, run)) {
         stroke(c, track, side * (base + 9), 16, "rgba(22, 34, 30, 0.25)", part);
+        const step = unit === 1 ? 7 : 8;
         for (const [d, first] of [
-          [base + 12, 3.5],
-          [base + 5, 7],
+          [base + 12, step / 2],
+          [base + 5, step],
         ])
           walk(
             track.offsetLine(side * d),
             part,
-            7,
+            step,
             (p) => {
-              if (mine(p, d)) drawTyre(c, p.x, p.y);
+              if (mine(p, d)) tyre(c, p.x, p.y);
             },
             first,
           );
-        stroke(c, track, side * (base + 1), 3, colour, part);
         stroke(
           c,
           track,
-          side * (base + 0.5),
-          1,
+          side * (base + unit),
+          unit === 1 ? 3 : 4,
+          colour,
+          part,
+        );
+        stroke(
+          c,
+          track,
+          side * (base + unit / 2),
+          unit,
           "rgba(255, 255, 255, 0.35)",
           part,
         );
@@ -627,11 +704,26 @@ function paintBarrierDressing(
     }
   }
 }
+/** One tyre of a tyre wall; on the 2 px grid a 4 x 4 pixel tyre with a
+ * lit rim and a dark middle. */
+function tyre(c: Ctx, x: number, y: number) {
+  if (unit === 1) return drawTyre(c, x, y);
+  x = snap(x);
+  y = snap(y);
+  rect(c, METAL.ink, x - 4, y - 2, 8, 4);
+  rect(c, METAL.ink, x - 2, y - 4, 4, 8);
+  rect(c, "#405053", x - 2, y - 2, 4, 4);
+  rect(c, METAL.steel, x - 2, y - 2, 2, 2);
+  rect(c, "#182829", x, y, 2, 2);
+}
 /** Two stretches of road that run close together, as the centreline
  * segments on either side of the gap between them. */
 type Pinch = { a: number[]; b: number[] };
 /** How far from both road edges the shared barrier of a pinch reaches. */
 const PINCH_REACH = 50;
+/** How far from both road edges a pinch's grass is repainted: far enough
+ * for the rounded corner where the two verges part to meet the plain one. */
+const GROUND_REACH = 72;
 
 /** Where two different stretches of road come so close that their walls,
  * tyre walls and gravel would overlap (park circuits, ground level only). */
@@ -704,7 +796,8 @@ function reachTo(track: Track, segments: number[], p: Point) {
     n = points.length;
   let best = Infinity,
     qx = 0,
-    qy = 0;
+    qy = 0,
+    at = segments[0];
   for (const k of segments) {
     const a = points[k],
       b = points[(k + 1) % n];
@@ -724,9 +817,10 @@ function reachTo(track: Track, segments: number[], p: Point) {
       best = d;
       qx = x;
       qy = y;
+      at = k;
     }
   }
-  return { d: Math.sqrt(best), x: qx, y: qy };
+  return { d: Math.sqrt(best), x: qx, y: qy, at };
 }
 /** Whether a point lies in the gap of a pinch, within `reach` of both edges. */
 function pinched(track: Track, pinches: Pinch[], p: Point, reach: number) {
@@ -765,13 +859,15 @@ function pinchBox(track: Track, pinch: Pinch) {
   const h = track.ROAD / 2,
     { WORLD } = track,
     box = boundsOf([...pinch.a, ...pinch.b].map((k) => track.points[k]));
-  const x = Math.max(0, Math.floor(box.x - h - PINCH_REACH)),
-    y = Math.max(0, Math.floor(box.y - h - PINCH_REACH));
+  const x = Math.max(0, Math.floor(box.x - h - GROUND_REACH)),
+    y = Math.max(0, Math.floor(box.y - h - GROUND_REACH));
+  const right = Math.min(WORLD.width, box.x + box.w + h + GROUND_REACH),
+    bottom = Math.min(WORLD.height, box.y + box.h + h + GROUND_REACH);
   return {
     x,
     y,
-    w: Math.min(WORLD.width, Math.ceil(box.x + box.w + h + PINCH_REACH)) - x,
-    h: Math.min(WORLD.height, Math.ceil(box.y + box.h + h + PINCH_REACH)) - y,
+    w: Math.ceil(right) - x,
+    h: Math.ceil(bottom) - y,
   };
 }
 const rgb = (hex: string) =>
@@ -791,13 +887,31 @@ function paintPinches(
     edgeLine = WALL_GAP + 8 + 12;
   const wall = rgb(PARK.wall),
     top = rgb(PARK.wallTop),
-    line = rgb(PARK.line);
+    line = rgb(PARK.line),
+    verge = rgb(PARK.verge),
+    stripe = rgb(PARK.stripe),
+    grassColour = rgb(PARK.grass),
+    gravel = [PARK.gravel, ...PARK.gravelDots].map(rgb),
+    n = track.points.length;
+  // The mowing stripes, as in paintTrack: a segment is striped when both its
+  // ends are.
+  const mownPoint = (i: number) => Math.floor(track.lengths[i] / 44) % 2 === 1;
+  const mown = (k: number) => mownPoint(k) && mownPoint((k + 1) % n);
+  const near = (px: number[], list: number[][], tol: number) =>
+    list.some(
+      (q) =>
+        Math.abs(q[0] - px[0]) +
+          Math.abs(q[1] - px[1]) +
+          Math.abs(q[2] - px[2]) <=
+        tol,
+    );
   pinches.forEach((pinch, index) => {
     const { x: x0, y: y0, w, h: H } = pinchBox(track, pinch),
       before = ground[index].data;
     const ea = new Float32Array(w * H),
       eb = new Float32Array(w * H),
       toward = new Float32Array(w * H * 2),
+      striped = new Uint8Array(w * H),
       solid = new Uint8Array(w * H);
     ea.fill(Infinity);
     eb.fill(Infinity);
@@ -814,9 +928,13 @@ function paintPinches(
     // Most of the box is far from one road or the other: rule out 8 px
     // blocks from their centres before measuring every pixel.
     const BLOCK = 8,
-      slack = PINCH_REACH + 4 + BLOCK * 0.72;
+      slack = GROUND_REACH + 4 + BLOCK * 0.72,
+      world = (v: number) => v + 0.5;
     const busy = (bx: number, by: number) => {
-      const p = { x: x0 + bx + BLOCK / 2, y: y0 + by + BLOCK / 2 };
+      const p = {
+        x: world(x0 + bx + BLOCK / 2 - 0.5),
+        y: world(y0 + by + BLOCK / 2 - 0.5),
+      };
       return (
         reachTo(track, pinch.a, p).d - h < slack &&
         reachTo(track, pinch.b, p).d - h < slack
@@ -827,10 +945,10 @@ function paintPinches(
         if (!busy(bx, by)) continue;
         for (let y = by; y < Math.min(H, by + BLOCK); y++)
           for (let x = bx; x < Math.min(w, bx + BLOCK); x++) {
-            const p = { x: x0 + x + 0.5, y: y0 + y + 0.5 },
+            const p = { x: world(x0 + x), y: world(y0 + y) },
               A = reachTo(track, pinch.a, p),
               k = y * w + x;
-            if (A.d - h > PINCH_REACH + 4) continue;
+            if (A.d - h > GROUND_REACH + 4) continue;
             const B = reachTo(track, pinch.b, p);
             ea[k] = A.d - h;
             eb[k] = B.d - h;
@@ -838,6 +956,7 @@ function paintPinches(
               len = Math.hypot(q.x - p.x, q.y - p.y) || 1;
             toward[k * 2] = (q.x - p.x) / len;
             toward[k * 2 + 1] = (q.y - p.y) / len;
+            striped[k] = mown(q.at) ? 1 : 0;
             solid[k] =
               Math.abs(Math.min(ea[k], eb[k]) - wallAt(k)) <= 4 ? 1 : 0;
           }
@@ -857,13 +976,20 @@ function paintPinches(
         const k = y * w + x,
           a = ea[k],
           b = eb[k];
-        if (a >= PINCH_REACH || b >= PINCH_REACH || a < 8 || b < 8) continue;
+        if (a >= GROUND_REACH || b >= GROUND_REACH) continue;
+        const was = [before[k * 4], before[k * 4 + 1], before[k * 4 + 2]];
+        // Beside the roads (kerbs, edge lines) only grass that nothing has
+        // been painted over since is redone.
         if (
-          track.nearest({ x: x0 + x + 0.5, y: y0 + y + 0.5 }).distance <
-          h + 8
+          (Math.min(a, b) < 8 ||
+            track.nearest({ x: world(x0 + x), y: world(y0 + y) }).distance <
+              h + 8) &&
+          (data[k * 4] !== was[0] ||
+            data[k * 4 + 1] !== was[1] ||
+            data[k * 4 + 2] !== was[2])
         )
           continue;
-        if (solid[k]) {
+        if (solid[k] && Math.min(a, b) >= 8) {
           const edge =
             !isSolid(x - 1, y) ||
             !isSolid(x + 1, y) ||
@@ -874,19 +1000,26 @@ function paintPinches(
           put(k, edge ? line : !isSolid(tx, ty) ? top : wall);
           continue;
         }
-        // The grass and gravel as they were, except the line along the
-        // outside of each verge, which would cross the gap: the grass just
-        // beside it shows instead.
-        let g = k;
-        if (Math.abs(a - edgeLine) < 1.5 || Math.abs(b - edgeLine) < 1.5) {
-          const gx = Math.round(x + toward[k * 2] * 3),
-            gy = Math.round(y + toward[k * 2 + 1] * 3);
-          if (gx >= 0 && gy >= 0 && gx < w && gy < H) g = gy * w + gx;
+        // The ground as it was before the walls, with the two verges joined
+        // into one: each pixel takes the mowing stripes of the nearer road,
+        // so the two patterns only meet under the median, and where the
+        // verges part their outer edge rounds off (a smooth minimum of the
+        // two distances) instead of meeting in a sharp V.
+        const soft = 8,
+          joined = -soft * Math.log(Math.exp(-a / soft) + Math.exp(-b / soft)),
+          own = Math.min(a, b);
+        // The verge's outer line lies just inside it, as along the lap.
+        let colour = was;
+        if (!near(was, gravel, 60)) {
+          if (joined <= edgeLine) colour = striped[k] ? stripe : verge;
+          else if (own <= edgeLine + 1.5) colour = grassColour;
         }
-        for (let ch = 0; ch < 3; ch++) data[k * 4 + ch] = before[g * 4 + ch];
+        for (let ch = 0; ch < 3; ch++) data[k * 4 + ch] = colour[ch];
+        if (joined <= edgeLine && joined > edgeLine - px(1))
+          put(k, [40, 60, 40], 0.25);
         // The wall's shadow falls on the grass behind it, as along the lap.
         const from = Math.min(a, b) - wallAt(k);
-        if (from > 4 && from <= 8) put(k, [22, 34, 30], 0.22);
+        if (from > 4 && from <= 10) put(k, [22, 34, 30], 0.35);
       }
     c.putImageData(image, x0, y0);
   });
@@ -1419,6 +1552,11 @@ function paintBridgeShadow(c: Ctx, track: Track, easy: boolean) {
 /** The bridge deck: the stretch of road on top, with parapets, painted on
  * a canvas already translated to world coordinates. */
 export function paintDeck(c: Ctx, track: Track, easy: boolean) {
+  if (!track.bridge) return;
+  if (track.theme === "street") paintDeckOn(c, track, easy);
+  else chunky(() => paintDeckOn(c, track, easy));
+}
+function paintDeckOn(c: Ctx, track: Track, easy: boolean) {
   const { bridge, ROAD, segmentAt, points } = track;
   if (!bridge) return;
   const h = ROAD / 2,
@@ -1438,25 +1576,27 @@ export function paintDeck(c: Ctx, track: Track, easy: boolean) {
       stroke(c, track, side * (h + 4), 8, RAIL[1], run, [12, 12]);
     } else {
       band(c, track, side * (h + gap), side * (h + gap + 8), STREET.wall, run);
-      stroke(c, track, side * (h + gap + 1.5), 2, STREET.wallTop, run);
-      stroke(
-        c,
-        track,
-        side * (h + gap + 4),
-        8,
-        "rgba(40, 55, 50, 0.25)",
-        run,
-        [1, 15],
-      );
+      stroke(c, track, side * (h + gap + 1.5 * unit), 2, STREET.wallTop, run);
+      stroke(c, track, side * (h + gap + 4), 8, "rgba(40, 55, 50, 0.25)", run, [
+        px(1),
+        16 - px(1),
+      ]);
     }
-    stroke(c, track, side * (h + gap), 1, "#3e524a", run);
-    stroke(c, track, side * (h + gap + 8), 1, "#3e524a", run);
-    stroke(c, track, side * slab, 1, "#3e4a46", run);
+    stroke(c, track, side * (h + gap + inset()), px(1), "#3e524a", run);
+    stroke(c, track, side * (h + gap + 8 - inset()), px(1), "#3e524a", run);
+    stroke(c, track, side * (slab - inset()), px(1), "#3e4a46", run);
   }
   band(c, track, -h, h, "#4a5252", run);
   for (const side of [-1, 1])
-    stroke(c, track, side * (h - 4), 2, "rgba(226, 224, 205, 0.75)", run);
-  stroke(c, track, 0, 1, "#939887", run, [12, 22]);
+    stroke(
+      c,
+      track,
+      side * (h - 3 - unit),
+      2,
+      "rgba(226, 224, 205, 0.75)",
+      run,
+    );
+  stroke(c, track, 0, px(1), "#939887", run, [px(12), px(22)]);
   // Expansion joints across each end.
   for (const i of [from, to]) {
     const a = track.offsetLine(-slab)[i % points.length],
@@ -1464,7 +1604,7 @@ export function paintDeck(c: Ctx, track: Track, easy: boolean) {
     c.beginPath();
     c.moveTo(a.x, a.y);
     c.lineTo(b.x, b.y);
-    c.lineWidth = 3;
+    c.lineWidth = px(3);
     c.strokeStyle = "#2f3836";
     c.stroke();
   }
