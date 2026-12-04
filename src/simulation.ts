@@ -12,11 +12,12 @@ export const BOOST = {
   pad: 1,
   driftLevels: [0.5, 1],
   driftBoost: [0.45, 0.85],
-  /** Extra push while boosting, as a multiple of normal acceleration.
-   * From cruising speed a boost peaks near 100 km/h. */
-  force: 1,
+  /** Extra push while boosting (a force, like `tuning.acceleration`, but
+   * fixed so a softer engine does not soften boosts). From cruising speed
+   * a boost peaks near 100 km/h. */
+  force: 0.00042,
   /** The boost push fades out at this multiple of `tuning.topSpeed`. */
-  speedCap: 0.88,
+  speedCap: 0.82,
 };
 /** 0 = no charge yet, 1 = small boost ready, 2 = big boost ready. */
 export const driftLevel = (k: { driftCharge: number }) =>
@@ -66,7 +67,7 @@ export const CATCH_UP = {
  */
 export const EASY = {
   /** Share of `tuning.topSpeed` (easy mode has no top end): 70 km/h. */
-  speed: 0.718,
+  speed: 0.73,
   /** A kart is bounced when its body comes this close to the wall. */
   reach: 2,
   /** Sideways speed off the rail: this share of the speed it arrived with,
@@ -103,9 +104,10 @@ export interface Input {
  * hardest at `peak` of it, a little less near the limit, much less low in
  * the revs (except first, which slips its clutch), and not at all at the
  * limit. Every change takes `shift` seconds with only `shiftDrive` of the
- * pull. The automatic changes up once the next gear pulls as hard (or at
- * `autoUp` of the limit) and down when a lower gear pulls harder, so a
- * manual driver gains little on a straight. A manual change up while the
+ * pull. The automatic revs each gear out and changes up at `autoUp` of
+ * the limit, so the engine is heard working through every gear; fourth is
+ * long and fifth only comes in at about 82 km/h, for the last stretch before
+ * top speed. It changes down when a lower gear pulls harder. A manual change up while the
  * rev lights flash (from `perfect` of the limit) is clean: no dip at all.
  * A manual change down goes in even past the limit, up to
  * `tuning.overRev` (the limiter chops the engine until the revs fall).
@@ -114,15 +116,18 @@ export interface Input {
  * the kart in (the automatic never sits that high off the throttle).
  */
 export const GEARBOX = {
-  redline: [30, 48, 63, 78, 105],
+  redline: [26, 44, 64, 87, 105],
   peak: 0.85,
   /** How much pull is lost low in the revs (at none, `1 - bog`). */
   bog: 0.5,
   shift: 0.08,
   /** Share of the pull kept through a change (drag is strong at speed). */
   shiftDrive: 0.6,
-  autoUp: 0.97,
+  autoUp: 0.95,
   autoDown: 0.8,
+  /** The automatic always changes down below this share of the limit (well
+   * under where a change up lands, so it never hunts). */
+  lugging: 0.3,
   /** Manual changes up from this share of the limit are clean. */
   perfect: 0.92,
   /** Engine braking at the rev limit, as a share of `tuning.braking`. */
@@ -151,6 +156,9 @@ export function engineBrakeLight(k: Kart, forwardSpeed: number) {
 export const engineBrakeGrip = (k: Kart, forwardSpeed: number) =>
   1 - GEARBOX.lightRear * engineBrakeLight(k, forwardSpeed);
 export const GEARS = GEARBOX.redline.length;
+/** Reversing push: fixed, so a softer engine does not make backing off a
+ * wall sluggish. */
+const REVERSE = 0.00042;
 /**
  * Revving on the grid during the countdown (the karts do not move). Revs
  * climb at `rise` a second with the throttle down, fall at `fall` with it
@@ -176,17 +184,18 @@ export function gearPower(gear: number, revs: number) {
   return 1 - GEARBOX.bog * below * below;
 }
 export const tuning = {
-  acceleration: 0.00042,
+  acceleration: 0.00032,
   // Engine taper limit (HUD km/h = speed x 13). The main power curve
   // fades towards it.
-  topSpeed: 9,
+  topSpeed: 9.75,
   // Past that a top end keeps pulling: power holds at `topEnd` of full power
   // and tapers off towards `topEndReach` times `topSpeed`. With the
-  // automatic gearbox a kart reaches 80 km/h in 2.0 s, cruises at 85 from
-  // 2.4 s, 88 at 2.9 s, 90 at 3.9 s and tops out near 91 (a boost peaks near
-  // 100). Not in easy mode, which stays at 70 km/h.
-  topEnd: 0.8,
-  topEndReach: 1.2,
+  // automatic gearbox a kart reaches 60 km/h in 1.6 s and 80 in 3.2 s,
+  // changes into fifth at 82 (3.6 s), then builds slowly: 85 at 4.5 s, 88 at 5.9 s,
+  // flat out near 90 (a boost peaks near 100). Not in easy mode, which stays
+  // at 70 km/h.
+  topEnd: 0.9,
+  topEndReach: 1.5,
   braking: 0.0009,
   steering: 0.042,
   fastSteering: 1,
@@ -607,8 +616,10 @@ export class Simulation {
         Matter.Body.applyForce(b, b.position, { x: -f.x * hold, y: -f.y * hold });
       }
       const accel =
-        k.input.throttle < 0 && forward > 0.5
-          ? tuning.braking
+        k.input.throttle < 0
+          ? forward > 0.5
+            ? tuning.braking
+            : REVERSE
           : tuning.acceleration;
       const topSpeed =
         tuning.topSpeed *
@@ -665,7 +676,6 @@ export class Simulation {
         k.boost = Math.max(0, k.boost - 1 / 60);
         const cap = topSpeed * BOOST.speedCap;
         const push =
-          tuning.acceleration *
           BOOST.force *
           Math.max(0, 1 - (Math.max(0, forward) / cap) ** 4);
         Matter.Body.applyForce(b, b.position, { x: f.x * push, y: f.y * push });
@@ -765,18 +775,15 @@ export class Simulation {
       revs = gearRevs(k.gear, speed);
     let next = k.gear;
     if (want <= 0) {
-      if (
-        k.gear < GEARS &&
-        (revs >= GEARBOX.autoUp ||
-          gearPower(k.gear + 1, gearRevs(k.gear + 1, speed)) >
-            gearPower(k.gear, revs))
-      )
-        next++;
+      if (k.gear < GEARS && revs >= GEARBOX.autoUp) next++;
       else if (k.gear > 1) {
+        // Down when a lower gear pulls harder, or once revs are very low (after
+        // a crash every gear bogs alike, and a high gear would crawl away).
         const lower = gearRevs(k.gear - 1, speed);
         if (
           lower <= GEARBOX.autoDown &&
-          gearPower(k.gear - 1, lower) > gearPower(k.gear, revs) + 0.02
+          (revs < GEARBOX.lugging ||
+            gearPower(k.gear - 1, lower) > gearPower(k.gear, revs) + 0.02)
         )
           next--;
       }
