@@ -226,7 +226,11 @@ export class Room {
         for (const p of this.members) p.points = 0;
       }
       this.broadcast();
-    } else if (data.type === "input" && this.phase === "racing" && !m.dnf) {
+    } else if (
+      data.type === "input" &&
+      (this.phase === "racing" || this.phase === "countdown") &&
+      !m.dnf
+    ) {
       if (!Number.isSafeInteger(data.seq) || data.seq <= m.seq) return;
       const t = data.throttle,
         s = data.steer;
@@ -242,7 +246,8 @@ export class Room {
           ? Math.max(0, Math.min(GEARS, data.gear))
           : 0,
       };
-      if (data.reset === true) this.sim.resetKart(this.sim.karts[m.kart]);
+      if (data.reset === true && this.phase === "racing")
+        this.sim.resetKart(this.sim.karts[m.kart]);
     }
   }
   tick(dt = 1 / 60) {
@@ -254,9 +259,22 @@ export class Room {
       }
     if (this.phase === "countdown") {
       this.countdown = Math.max(0, this.countdown - dt);
+      // Revving on the grid: only the revs change, for everyone to hear.
+      this.sim?.grid(
+        idle(),
+        new Map(
+          this.members.map((m) => [
+            m.kart,
+            m.connected && this.age - m.lastInput < 0.5 ? m.input : idle(),
+          ]),
+        ),
+        dt,
+      );
       if (this.countdown < 1e-8) {
         this.phase = "racing";
         this.countdown = 0;
+        // Revs in the sweet spot at GO give a short boost off the line.
+        this.sim?.launch();
       }
     } else if (this.phase === "racing") {
       const inputs = new Map(
@@ -390,6 +408,7 @@ export class Room {
           tyreLoad: round(k.tyreLoad, 10000),
           gear: k.gear,
           shifting: round(k.shifting, 1000),
+          gridRevs: round(k.gridRevs, 100),
           segment: k.segment,
           input: k.input,
         })) || [],

@@ -13,8 +13,7 @@ export const BOOST = {
   driftLevels: [0.5, 1],
   driftBoost: [0.45, 0.85],
   /** Extra push while boosting, as a multiple of normal acceleration.
-   * It takes a kart from 90 to about 110 km/h in half a second, and a
-   * boost peaks near 115 km/h. */
+   * From cruising speed a boost peaks near 100 km/h. */
   force: 1,
   /** The boost push fades out at this multiple of `tuning.topSpeed`. */
   speedCap: 0.88,
@@ -67,7 +66,7 @@ export const CATCH_UP = {
  */
 export const EASY = {
   /** Share of `tuning.topSpeed` (easy mode has no top end): 70 km/h. */
-  speed: 0.636,
+  speed: 0.718,
   /** A kart is bounced when its body comes this close to the wall. */
   reach: 2,
   /** Sideways speed off the rail: this share of the speed it arrived with,
@@ -106,14 +105,16 @@ export interface Input {
  * limit. Every change takes `shift` seconds with only `shiftDrive` of the
  * pull. The automatic changes up once the next gear pulls as hard (or at
  * `autoUp` of the limit) and down when a lower gear pulls harder, so a
- * manual driver gains nothing on a straight: the gain is in the bends. Off
- * the throttle the engine brakes the kart, harder at high revs, and at
- * high revs that braking makes the rear go light: changing down early into
- * a bend helps swing the kart in (the automatic never sits that high off
- * the throttle).
+ * manual driver gains little on a straight. A manual change up while the
+ * rev lights flash (from `perfect` of the limit) is clean: no dip at all.
+ * A manual change down goes in even past the limit, up to
+ * `tuning.overRev` (the limiter chops the engine until the revs fall).
+ * Off the throttle the engine brakes the kart, harder at high revs, and
+ * high revs make the rear go light: changing down hard into a bend swings
+ * the kart in (the automatic never sits that high off the throttle).
  */
 export const GEARBOX = {
-  redline: [34, 56, 76, 94, 120],
+  redline: [30, 48, 63, 78, 105],
   peak: 0.85,
   /** How much pull is lost low in the revs (at none, `1 - bog`). */
   bog: 0.5,
@@ -122,28 +123,48 @@ export const GEARBOX = {
   shiftDrive: 0.6,
   autoUp: 0.97,
   autoDown: 0.8,
-  /** A manual change down waits until it leaves revs below this. */
-  overRev: 1.02,
+  /** Manual changes up from this share of the limit are clean. */
+  perfect: 0.92,
   /** Engine braking at the rev limit, as a share of `tuning.braking`. */
   engineBrake: 0.15,
-  /** Off the throttle above 50 km/h, from `lightFrom` revs to the limit,
-   * the rear goes light: it loses up to `lightRear` of its sideways grip
-   * and swings into the turn by up to `swing` radians a step at full
-   * steering. */
+  /** Off the throttle above 50 km/h, from `lightFrom` revs up to
+   * `tuning.overRev`, the rear goes light: it loses up to `lightRear` of its
+   * sideways grip and swings into the turn by up to `tuning.swing` radians
+   * a step at full steering. */
   lightFrom: 0.8,
   lightRear: 0.35,
-  swing: 0.015,
 };
 /** How light engine braking makes the rear, 0 to 1. */
 export function engineBrakeLight(k: Kart, forwardSpeed: number) {
   if (k.input.throttle > 0 || forwardSpeed < 50 / 13) return 0;
   const revs = gearRevs(k.gear, forwardSpeed);
-  return Math.min(1, Math.max(0, (revs - GEARBOX.lightFrom) / (1 - GEARBOX.lightFrom)));
+  return Math.min(
+    1,
+    Math.max(
+      0,
+      (revs - GEARBOX.lightFrom) /
+        Math.max(0.05, tuning.overRev - GEARBOX.lightFrom),
+    ),
+  );
 }
 /** Share of sideways grip the rear keeps under engine braking. */
 export const engineBrakeGrip = (k: Kart, forwardSpeed: number) =>
   1 - GEARBOX.lightRear * engineBrakeLight(k, forwardSpeed);
 export const GEARS = GEARBOX.redline.length;
+/**
+ * Revving on the grid during the countdown (the karts do not move). Revs
+ * climb at `rise` a second with the throttle down, fall at `fall` with it
+ * up, and bounce off the limiter to `bounce`. Revs inside `sweet` (the
+ * amber rev lights) at GO give a short `boost` off the line; anything else
+ * just starts normally.
+ */
+export const GRID = {
+  rise: 1.7,
+  fall: 1.2,
+  bounce: 0.93,
+  sweet: [0.6, 0.85],
+  boost: 0.4,
+};
 /** Engine revs as a share of the gear's limit at a speed (px per step). */
 export const gearRevs = (gear: number, speed: number) =>
   (Math.abs(speed) * 13) / GEARBOX.redline[gear - 1];
@@ -155,25 +176,24 @@ export function gearPower(gear: number, revs: number) {
   return 1 - GEARBOX.bog * below * below;
 }
 export const tuning = {
-  acceleration: 0.00038,
+  acceleration: 0.00042,
   // Engine taper limit (HUD km/h = speed x 13). The main power curve
-  // fades towards it; on its own, with on-road drag, 10.45 would cruise at
-  // 95 km/h.
-  topSpeed: 10.45,
+  // fades towards it.
+  topSpeed: 9,
   // Past that a top end keeps pulling: power holds at `topEnd` of full power
-  // and tapers off towards `topEndReach` times `topSpeed`. On a straight a
-  // kart reaches 80 km/h in 1.9 s, 90 in 2.5 s, 100 in 3.6 s, 105 in 5.2 s
-  // and tops out near 107 (a boost peaks near 115). Not in easy mode, which
-  // stays at 70 km/h.
-  topEnd: 0.92,
-  topEndReach: 1.55,
+  // and tapers off towards `topEndReach` times `topSpeed`. With the
+  // automatic gearbox a kart reaches 80 km/h in 2.0 s, cruises at 85 from
+  // 2.4 s, 88 at 2.9 s, 90 at 3.9 s and tops out near 91 (a boost peaks near
+  // 100). Not in easy mode, which stays at 70 km/h.
+  topEnd: 0.8,
+  topEndReach: 1.2,
   braking: 0.0009,
   steering: 0.042,
   fastSteering: 1,
   grip: 0.2,
   lateralGrip: 0.22,
-  // Share of that sideways grip lost at speed: none up to 80 km/h, all of
-  // it by 110 (`GRIP_FADE`). Going in too fast makes the rear step out.
+  // Share of that sideways grip lost at speed: none up to 65 km/h, all of
+  // it by 90 (`GRIP_FADE`). Going in too fast makes the rear step out.
   gripFade: 0.18,
   // Holding a hard turn at speed loads the tyres (`Kart.tyreLoad`, see
   // `TYRE_LOAD`): fully loaded they lose `loadGrip` of their sideways grip,
@@ -183,6 +203,11 @@ export const tuning = {
   loadGrip: 0.25,
   loadBuild: 0.9,
   loadRelax: 3,
+  // Gearbox (see GEARBOX): how far past the limit a manual change down may
+  // take the revs, and the most the rear swings in a step under hard
+  // engine braking at full steering.
+  overRev: 1.15,
+  swing: 0.022,
   driftGrip: 0.035,
   recovery: 0.035,
   bounce: 0.25,
@@ -190,12 +215,12 @@ export const tuning = {
 };
 const FULL_LOCK_SPEED = 2.3;
 /** Speeds (px per step) between which `tuning.gripFade` takes effect:
- * 80 and 110 km/h. */
-const GRIP_FADE = { from: 80 / 13, to: 110 / 13 };
+ * 65 and 90 km/h. */
+const GRIP_FADE = { from: 65 / 13, to: 90 / 13 };
 /** Tyre load: it only builds while more than `usage` of the sideways grip
- * is in use, and builds fully only at speed: not at all below 50 km/h,
- * in full from 95 km/h. Hairpins taken slowly never load the tyres. */
-export const TYRE_LOAD = { usage: 0.6, from: 50 / 13, to: 95 / 13 };
+ * is in use, and builds fully only at speed: not at all below 45 km/h,
+ * in full from 80 km/h. Hairpins taken slowly never load the tyres. */
+export const TYRE_LOAD = { usage: 0.6, from: 45 / 13, to: 80 / 13 };
 
 /** Sideways grip a kart has left after the tyre load. */
 export const loadedGrip = (k: { tyreLoad: number }) =>
@@ -234,7 +259,7 @@ export function steeringResponse(drift: boolean) {
 export function lateralGripLimit(forwardSpeed: number, throttle = 1) {
   // Easing off frees grip for cornering even before the kart slows.
   const coastGrip = 0.045 * (1 - Math.abs(throttle));
-  // Past 80 km/h the tyres hold a little less, so speed costs grip.
+  // Past 65 km/h the tyres hold a little less, so speed costs grip.
   const fast = Math.min(
     1,
     Math.max(0, (forwardSpeed - GRIP_FADE.from) / (GRIP_FADE.to - GRIP_FADE.from)),
@@ -302,6 +327,8 @@ export class Kart {
   /** Gear engaged (1 to GEARS) and seconds left of a gear change. */
   gear = 1;
   shifting = 0;
+  /** Engine revs while waiting on the grid (see GRID), 0 to 1. */
+  gridRevs = 0;
   /** Steering direction of the current slide: -1 left, 1 right, 0 none. */
   driftDir = 0;
   /** Easy mode: turn (radians) a guard rail still has to give this kart. */
@@ -335,6 +362,8 @@ export class Simulation {
   karts: Kart[] = [];
   time = 0;
   gateCount = 24;
+  /** Seconds spent revving on the grid (computer karts' throttle blips). */
+  gridTime = 0;
   /** How hard the computer karts try (see SKILLS in src/bots.ts). */
   botSkill: Skill = "normal";
   constructor(
@@ -574,7 +603,7 @@ export class Simulation {
       // Off the throttle the engine holds the kart back, more at high revs.
       if (k.input.throttle <= 0 && forward > 0.5) {
         const hold =
-          tuning.braking * GEARBOX.engineBrake * Math.min(1.1, revs) ** 2;
+          tuning.braking * GEARBOX.engineBrake * Math.min(1.2, revs) ** 2;
         Matter.Body.applyForce(b, b.position, { x: -f.x * hold, y: -f.y * hold });
       }
       const accel =
@@ -654,7 +683,7 @@ export class Simulation {
           : turnResponse;
       // Engine braking at high revs swings the rear into the turn.
       const swing = cornering
-          ? k.input.steer * GEARBOX.swing * engineBrakeLight(k, forward)
+          ? k.input.steer * tuning.swing * engineBrakeLight(k, forward)
           : 0;
       const steering =
         k.input.steer *
@@ -692,6 +721,40 @@ export class Simulation {
     }
     Matter.Engine.update(this.engine, 1000 / 60);
   }
+  /** Revving on the grid: call during the countdown instead of step().
+   * Only the revs change. Computer karts blip their throttle now and
+   * then. With `only`, just that kart (an online client's own). */
+  grid(player: Input, inputs?: Map<number, Input>, dt = 1 / 60, only?: number) {
+    this.gridTime += dt;
+    for (const k of this.karts) {
+      if (only !== undefined && k.id !== only) continue;
+      let throttle: number;
+      if (this.humans.has(k.id))
+        throttle = Math.max(
+          0,
+          (inputs?.get(k.id) ?? (k.id === 0 ? player : undefined))?.throttle ?? 0,
+        );
+      else {
+        const phase = this.gridTime * (0.7 + (k.id % 3) * 0.2) + k.id * 1.7;
+        throttle =
+          Math.sin(phase * Math.PI * 2) + 0.6 * Math.sin(phase * 7.1) > 0.9 ? 1 : 0;
+      }
+      k.input = { throttle, steer: 0, drift: false };
+      k.gridRevs =
+        throttle > 0
+          ? k.gridRevs + GRID.rise * throttle * dt
+          : Math.max(0, k.gridRevs - GRID.fall * dt);
+      if (k.gridRevs >= 1) k.gridRevs = GRID.bounce;
+    }
+  }
+  /** GO: karts revving in the sweet spot get a short boost off the line. */
+  launch() {
+    for (const k of this.karts) {
+      if (k.gridRevs >= GRID.sweet[0] && k.gridRevs <= GRID.sweet[1])
+        k.boost = Math.max(k.boost, GRID.boost);
+      k.gridRevs = 0;
+    }
+  }
   /** Changes gear: towards a manual driver's choice, or by itself. */
   gearbox(k: Kart, speed: number) {
     if (k.shifting > 0) {
@@ -721,12 +784,14 @@ export class Simulation {
     else if (
       want < k.gear &&
       k.gear > 1 &&
-      gearRevs(k.gear - 1, speed) <= GEARBOX.overRev
+      gearRevs(k.gear - 1, speed) <= tuning.overRev
     )
       next--;
     if (next === k.gear) return;
+    // A manual change up as the rev lights flash is clean: no dip.
+    const clean = want > 0 && next > k.gear && revs >= GEARBOX.perfect;
     k.gear = next;
-    k.shifting = GEARBOX.shift;
+    k.shifting = clean ? 0 : GEARBOX.shift;
   }
   /** Easy mode's guard rails: a kart that drifts out to the wall is sent
    * back towards the road and turned to face along it. */
