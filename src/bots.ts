@@ -33,7 +33,7 @@ import {
 /** Spacing of the racing line's samples, in px of track. */
 const SPACING = 10;
 export const AI = {
-  /** How close to the road edge the line may run (the kart is 22 x 14). */
+  /** How close to the road edge the line may run (the kart is 26 x 14). */
   edge: 15,
   /** Share of available turn rate to budget for the racing line. */
   turn: 0.92,

@@ -442,9 +442,10 @@ function paintCourse(
       x = snap(p.x),
       y = snap(p.y);
     const top = y - 10 - unit;
-    rect(c, "#d6d7cc", x + 10, top, 2, 20 + 2 * unit);
-    rect(c, "#d6d7cc", x - 6, top, 16, unit);
-    rect(c, "#d6d7cc", x - 6, y + 10, 16, unit);
+    // Just ahead of the car's nose (src/kartArt.ts: 26 long).
+    rect(c, "#d6d7cc", x + 14, top, 2, 20 + 2 * unit);
+    rect(c, "#d6d7cc", x - 2, top, 16, unit);
+    rect(c, "#d6d7cc", x - 2, y + 10, 16, unit);
   }
   for (const pad of track.pads) paintPad(c, pad);
 }
@@ -621,10 +622,23 @@ function paintRails(c: Ctx, track: Track) {
   }
 }
 
+/** Which centreline points have kerbs: every bend, widened 45 px. */
+const kerbMask = (s: Shape) => s.mask((i) => Math.abs(s.turn[i]) > 0.2, 45);
+const kerbCache = new WeakMap<Track, boolean[]>();
+/** Whether each centreline point has kerbs beside it (both sides, from the
+ * road edge out to `KERB_WIDTH`), for the karts' kerb rumble. */
+export function kerbPoints(track: Track) {
+  let found = kerbCache.get(track);
+  if (!found) kerbCache.set(track, (found = kerbMask(shape(track))));
+  return found;
+}
+/** How far kerbs reach past the road edge, in world px. */
+export const KERB_WIDTH = 8;
+
 /** Red and white kerbs through every bend, on both sides. */
 function paintKerbs(c: Ctx, track: Track, s: Shape) {
   const h = track.ROAD / 2;
-  for (const run of s.runs(s.mask((i) => Math.abs(s.turn[i]) > 0.2, 45)))
+  for (const run of s.runs(kerbMask(s)))
     for (const side of [-1, 1]) {
       // On the 2 px grid the kerb starts at the road edge, on a whole pixel.
       const at = side * (h + 2 + unit);

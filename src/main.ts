@@ -17,9 +17,25 @@ import {
   deckSize,
   chevron,
   CHEVRONS,
+  kerbPoints,
+  KERB_WIDTH,
 } from "./art";
 import { SKILLS, type Skill } from "./bots";
 import { SmoothPixels, smooth } from "./smoothPixels";
+import {
+  assignDesigns,
+  CAR,
+  KART_POINTS,
+  KART_TEXTURE,
+  paintBody,
+  paintKart,
+  paintKartShadow,
+  paintWheel,
+  TREAD_FRAMES,
+  WHEEL_CENTRES,
+  WHEEL_TEXTURE,
+  WHEELS,
+} from "./kartArt";
 const defaultHandling = { ...tuning };
 const audio = new GameAudio();
 const menu = new Menu();
@@ -105,6 +121,89 @@ const colors = [
   0xffd35a, 0x70bfff, 0xe97262, 0x91c876, 0xb38cde, 0xe7eee2, 0xec91b4,
   0x64d7c4, 0xf08a3c, 0x4b63d6,
 ];
+/** The car's movement on screen (drawing only, physics unchanged): front
+ * wheels steer up to `lock` rad; the body slides up to `roll` px to the
+ * outside of a turn and `pitch` px back when pulling away or forward when
+ * braking, and the wheels follow `wheelFollow` of that so they stay tucked
+ * in. `turn` and `accel` (px per physics step, and per step squared) are
+ * the cornering and speed change that give the full lean; each eases in
+ * over its `ease` seconds. Tyres roll at up to `tread` tread steps a
+ * second.
+ *
+ * On top: the body shakes on the grid (`shake`: px each way, at idle and
+ * flat out, from the engine's grid revs) and on kerbs (`rumble`); the rear
+ * tyres spin and smoke for `spin` s after GO (more after a good launch);
+ * the exhaust pops (`pop` s) on every change up and crackles for `crackle`
+ * s on lifting off above `popRevs`; off the road the rear wheels throw
+ * specks of whatever they are on. */
+const MOTION = {
+  lock: 0.26,
+  roll: 1.2,
+  pitch: 1,
+  wheelFollow: 0.5,
+  turn: 0.2,
+  accel: 0.04,
+  ease: { steer: 0.06, roll: 0.12, pitch: 0.1 },
+  treadPerPx: 0.25,
+  tread: 24,
+  shake: { idle: 0.05, revving: 0.15 },
+  rumble: 0.5,
+  spin: 0.5,
+  pop: 0.07,
+  crackle: 0.35,
+  popRevs: 0.75,
+};
+type KartLook = {
+  steer: number;
+  roll: number;
+  pitch: number;
+  tread: number;
+  forward: number;
+  gear: number;
+  throttle: number;
+  /** Seconds left of an exhaust pop, and of a crackle on lifting off. */
+  pop: number;
+  crackle: number;
+  /** When it last puffed smoke or threw specks (ms), and the colour of
+   * the ground under its outer rear wheel, sampled now and then. */
+  puffAt: number;
+  sprayAt: number;
+  ground: number;
+  groundAt: number;
+};
+const STILL: KartLook = {
+  steer: 0,
+  roll: 0,
+  pitch: 0,
+  tread: 0,
+  forward: 0,
+  gear: 1,
+  throttle: 0,
+  pop: 0,
+  crackle: 0,
+  puffAt: 0,
+  sprayAt: 0,
+  ground: 0x6d8f4f,
+  groundAt: -1e9,
+};
+/** A 0xRRGGBB colour made darker (below 1) or lighter (above 1). */
+const shade = (colour: number, by: number) => {
+  const c = (shift: number) =>
+    Math.min(255, Math.round(((colour >> shift) & 255) * by)) << shift;
+  return c(16) | c(8) | c(0);
+};
+/** Grass, gravel or sand thrown up off the road. */
+type Speck = {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  colour: number;
+  age: number;
+  layer: number;
+};
+/** Where a kart's shadow falls, in world px from the kart. */
+const KART_SHADOW = { x: 2, y: 3 };
 const cssColors = colors.map((c) => `#${c.toString(16).padStart(6, "0")}`);
 const noResults: RaceResults = {
   rows: [],
@@ -191,11 +290,25 @@ type TyreSmoke = {
 class Race extends Phaser.Scene {
   sim!: Simulation;
   sprites: Phaser.GameObjects.Image[] = [];
+  /** Each kart's shadow, offset down and to the right in the world like
+   * the props' shadows, so it does not turn with the kart. */
+  shadows: Phaser.GameObjects.Image[] = [];
+  /** Each kart's four wheels, drawn under its body (WHEEL_CENTRES order). */
+  wheels: Phaser.GameObjects.Image[][] = [];
+  /** How each kart looks this frame, eased so it never snaps: front wheel
+   * lock, body roll and pitch (-1 to 1), tread roll and last speed. */
+  look: KartLook[] = colors.map(() => ({ ...STILL }));
   marks!: Phaser.GameObjects.RenderTexture;
   bridgeMarks?: Phaser.GameObjects.RenderTexture;
   lastSkidTime = -1;
   nextSmokeTime = 0;
   tyreSmoke: TyreSmoke[] = [];
+  /** Specks thrown up off the road (see moveKart). */
+  specks: Speck[] = [];
+  /** When the last race went from the countdown to GO (ms), and the state
+   * seen last frame, for the launch wheelspin. */
+  launchAt = -1e9;
+  drawnState = "";
   skidBrush!: Phaser.GameObjects.Graphics;
   /** The F2 engineering panel (solo), HTML over the canvas. */
   debug?: HTMLElement;
@@ -324,11 +437,19 @@ class Race extends Phaser.Scene {
     this.setTrack(this.soloTrack, true, false);
     this.sprites = colors.map((_, id) =>
       this.add
-        .image(0, 0, `kart-${id}`)
+        .image(0, 0, `kart-body-${id}`)
         .setDepth(5)
         .setVisible(id < this.sim.karts.length),
     );
     for (const sprite of this.sprites) this.sharpen(sprite);
+    this.shadows = colors.map((_, id) =>
+      this.sharpen(this.add.image(0, 0, `kart-shadow-${id}`).setVisible(false)),
+    );
+    this.wheels = colors.map(() =>
+      WHEEL_CENTRES.map(() =>
+        this.sharpen(this.add.image(0, 0, "kart-wheel-0").setVisible(false)),
+      ),
+    );
     this.keys = this.input.keyboard!.addKeys(
       "W,A,S,D,UP,DOWN,LEFT,RIGHT,SPACE,R,ESC,ENTER,F2,M,V,G",
     ) as typeof this.keys;
@@ -742,36 +863,52 @@ class Race extends Phaser.Scene {
       deck.refresh();
     }
   }
+  /** Which `seed` the karts were last dressed from (see dressKarts). */
+  kartSeed = "";
+  /** The racing cars (src/kartArt.ts): one texture per kart in its player
+   * colour, and its shadow. */
   makeKarts() {
-    for (let i = 0; i < colors.length; i++) {
-      const g = this.make.graphics({ x: 0, y: 0 });
-      g.fillStyle(0x1c2b29, 0.5);
-      g.fillRect(3, 5, 22, 15);
-      g.fillStyle(0x172b2c);
-      g.fillRect(5, 3, 5, 5);
-      g.fillRect(5, 16, 5, 5);
-      g.fillRect(19, 3, 4, 5);
-      g.fillRect(19, 16, 4, 5);
-      g.fillStyle(0x9bafa2);
-      g.fillRect(7, 7, 2, 10);
-      g.fillRect(20, 7, 2, 10);
-      g.fillStyle(colors[i]);
-      g.fillRect(3, 8, 21, 8);
-      g.fillRect(19, 6, 4, 12);
-      g.fillRect(2, 6, 3, 12);
-      g.fillStyle(0xf1e8c7);
-      g.fillRect(16, 9, 6, 5);
-      g.fillStyle(0x263a3d);
-      g.fillRect(8, 8, 7, 8);
-      g.fillStyle(colors[i]);
-      g.fillRect(9, 9, 5, 6);
-      g.fillStyle(0xf5edda);
-      g.fillRect(11, 9, 4, 5);
-      g.fillStyle(0x30494c);
-      g.fillRect(14, 10, 2, 3);
-      g.generateTexture(`kart-${i}`, 28, 24);
-      g.destroy();
+    const { width, height } = KART_TEXTURE;
+    colors.forEach((_, i) => {
+      for (const key of ["kart", "kart-body", "kart-body-lit", "kart-shadow"])
+        this.textures.createCanvas(`${key}-${i}`, width, height);
+    });
+    // The wheels are the same on every car: one texture per tread frame.
+    for (let frame = 0; frame < TREAD_FRAMES; frame++) {
+      const { w, h } = WHEELS[0];
+      const tex = this.textures.createCanvas(
+        `kart-wheel-${frame}`,
+        WHEEL_TEXTURE.width,
+        WHEEL_TEXTURE.height,
+      )!;
+      paintWheel(tex.context, w, h, frame, 1, 1);
+      tex.refresh();
     }
+    this.dressKarts(String(Math.random()));
+  }
+  /** Gives every kart a car design, shuffled from `seed`: random in solo,
+   * the room code online so everyone in a room sees the same cars. Colours
+   * stay with the kart. (Players will pick their own car later.) The race
+   * draws each car as a body (`kart-body-<i>`, or `kart-body-lit-<i>` while
+   * braking) over four wheels; `kart-<i>` is the whole car, for icons. */
+  dressKarts(seed: string) {
+    if (seed === this.kartSeed) return;
+    this.kartSeed = seed;
+    const designs = assignDesigns(seed, colors.length);
+    colors.forEach((colour, i) => {
+      const paint = (key: string, draw: (c: CanvasRenderingContext2D) => void) => {
+        const tex = this.textures.get(key) as Phaser.Textures.CanvasTexture;
+        tex.context.clearRect(0, 0, tex.width, tex.height);
+        draw(tex.context);
+        tex.refresh();
+      };
+      paint(`kart-${i}`, (c) => paintKart(c, colour, designs[i]));
+      paint(`kart-body-${i}`, (c) => paintBody(c, colour, designs[i], 1, 1));
+      paint(`kart-body-lit-${i}`, (c) =>
+        paintBody(c, colour, designs[i], 1, 1, true),
+      );
+      paint(`kart-shadow-${i}`, (c) => paintKartShadow(c, designs[i]));
+    });
   }
   /** Pixel art drawn through SmoothPixels: sharp at any zoom or angle. */
   sharpen<
@@ -1292,6 +1429,7 @@ class Race extends Phaser.Scene {
     this.roomPanel.setup();
   }
   leaveOnline() {
+    this.dressKarts(String(Math.random()));
     this.online?.close();
     this.online = undefined;
     this.roomState = undefined;
@@ -1307,6 +1445,7 @@ class Race extends Phaser.Scene {
   receiveRoom(state: RoomState) {
     if (!this.online) return;
     this.roomState = state;
+    if (this.online.code) this.dressKarts(`room ${this.online.code}`);
     const me = state.members.find((m) => m.id === this.online!.id);
     if (!me) return;
     // Still reading the podium: the lobby opens on RETURN TO LOBBY. (Not
@@ -1561,9 +1700,10 @@ class Race extends Phaser.Scene {
       fy = Math.sin(at.a);
     const g = this.skidBrush;
     g.lineStyle(2, 0x1c2b2b, 0.08 + 0.22 * intensity);
-    for (const side of [-6, 6]) {
-      const x = at.x - 7 * fx - side * fy,
-        y = at.y - 7 * fy + side * fx;
+    const { along, across } = KART_POINTS.rearWheel;
+    for (const side of [-across, across]) {
+      const x = at.x + along * fx - side * fy,
+        y = at.y + along * fy + side * fx;
       g.lineBetween(
         Math.round(x - vx * 0.85), Math.round(y - vy * 0.85),
         Math.round(x), Math.round(y),
@@ -1590,6 +1730,172 @@ class Race extends Phaser.Scene {
         .fillRect(x, y, size, size);
       return true;
     });
+    // Specks fly back from the wheel, slow down and fade.
+    const speckLife = 350;
+    this.specks = this.specks.filter((speck) => {
+      speck.age += delta;
+      if (speck.age >= speckLife) return false;
+      const time = speck.age / speckLife,
+        travel = speck.age * 0.06 * (1 - time / 2);
+      this.fx[speck.layer]
+        .fillStyle(speck.colour, 1 - time * time)
+        .fillRect(
+          Math.round(speck.x + speck.vx * travel),
+          Math.round(speck.y + speck.vy * travel),
+          1,
+          1,
+        );
+      return true;
+    });
+  }
+  /** The car's movement on screen, from where it is drawn (`at`): steers
+   * and rolls its wheels, lights its brake lights, times exhaust pops,
+   * puffs launch smoke and throws specks off the road, and returns where
+   * its body goes, leaning over the wheels and shaking. Drawing only (see
+   * MOTION). */
+  moveKart(k: Kart, at: { x: number; y: number; a: number }, dt: number) {
+    const look = this.look[k.id];
+    const now = this.time.now,
+      t = now / 1000;
+    const fx = Math.cos(at.a),
+      fy = Math.sin(at.a);
+    const place = (along: number, across: number) => ({
+      x: at.x + fx * along - fy * across,
+      y: at.y + fy * along + fx * across,
+    });
+    const { velocity, angularVelocity } = k.body;
+    const forward = velocity.x * fx + velocity.y * fy;
+    const ease = (from: number, to: number, seconds: number) =>
+      from + (to - from) * (1 - Math.exp(-dt / seconds));
+    const clamp = (v: number) => Phaser.Math.Clamp(v, -1, 1);
+    // Cornering pushes the body to the outside; a change of speed tips it
+    // back or forward. Speed change is per physics step (1/60 s).
+    const turning = clamp((forward * angularVelocity) / MOTION.turn);
+    const steps = dt * 60;
+    const accel = steps > 0 ? (forward - look.forward) / steps : 0;
+    look.forward = forward;
+    look.steer = ease(look.steer, clamp(k.input.steer), MOTION.ease.steer);
+    look.roll = ease(look.roll, turning, MOTION.ease.roll);
+    look.pitch = ease(look.pitch, clamp(accel / MOTION.accel), MOTION.ease.pitch);
+    const lean = place(-look.pitch * MOTION.pitch, -look.roll * MOTION.roll);
+    const leanX = lean.x - at.x,
+      leanY = lean.y - at.y;
+
+    // Wheelspin for a moment after GO, with smoke off the rear tyres.
+    const spinning =
+      this.state === "race" &&
+      now - this.launchAt < MOTION.spin * 1000 &&
+      k.input.throttle > 0.3;
+    const goodLaunch = spinning && k.boost > 0;
+    // Tread bars on top of a tyre move forward as the car does.
+    const rate = Math.min(Math.abs(forward) * 60 * MOTION.treadPerPx, MOTION.tread);
+    look.tread = (look.tread + Math.sign(forward) * rate * dt) % TREAD_FRAMES;
+    const frameOf = (phase: number) =>
+      (((-Math.floor(phase)) % TREAD_FRAMES) + TREAD_FRAMES) % TREAD_FRAMES;
+    const frame = frameOf(look.tread),
+      spinFrame = frameOf(t * MOTION.tread * 1.5);
+    WHEEL_CENTRES.forEach((centre, w) => {
+      const p = place(centre.along, centre.across);
+      this.wheels[k.id][w]
+        .setTexture(
+          `kart-wheel-${spinning && !centre.front ? spinFrame : frame}`,
+        )
+        .setPosition(
+          p.x + leanX * MOTION.wheelFollow,
+          p.y + leanY * MOTION.wheelFollow,
+        )
+        .setRotation(at.a + (centre.front ? look.steer * MOTION.lock : 0));
+    });
+    const layer = this.track.layer[k.segment] === LAYER.over ? 1 : 0;
+    const { along: rearAlong, across: rearAcross } = KART_POINTS.rearWheel;
+    if (spinning && now - look.puffAt > (goodLaunch ? 30 : 60)) {
+      look.puffAt = now;
+      for (const side of [-rearAcross, rearAcross]) {
+        const p = place(rearAlong - 2, side);
+        this.tyreSmoke.push({
+          x: p.x,
+          y: p.y,
+          vx: -fx * 0.4 + (Math.random() - 0.5) * 0.3,
+          vy: -fy * 0.4 + (Math.random() - 0.5) * 0.3,
+          alpha: goodLaunch ? 1 : 0.6,
+          age: 0,
+          layer,
+        });
+      }
+    }
+
+    // Exhaust pops: on every change up, and a crackle on lifting off fast.
+    if (k.gear > look.gear) look.pop = MOTION.pop;
+    const revs = gearRevs(k.gear, forward);
+    if (look.throttle > 0.5 && k.input.throttle < 0.1 && revs > MOTION.popRevs)
+      look.crackle = MOTION.crackle;
+    look.gear = k.gear;
+    look.throttle = k.input.throttle;
+    look.pop = Math.max(0, look.pop - dt);
+    look.crackle = Math.max(0, look.crackle - dt);
+    if (look.crackle > 0 && look.pop === 0 && Math.random() < dt * 14)
+      look.pop = MOTION.pop * 0.7;
+
+    // Shaking: the engine on the grid, the kerbs in a race.
+    let shake = 0;
+    if (this.state === "countdown" && Math.abs(forward) < 0.2)
+      shake = MOTION.shake.idle + MOTION.shake.revving * k.gridRevs;
+    const { ROAD } = this.track;
+    const edge = ROAD / 2,
+      out = k.near.distance,
+      reach = CAR.width / 2 - 1;
+    const kerbs = !this.easy && kerbPoints(this.track)[k.near.index];
+    const speed = Math.abs(forward);
+    if (kerbs && speed > 1 && out + reach > edge && out - reach < edge + KERB_WIDTH)
+      shake = Math.max(shake, MOTION.rumble * Math.min(1, speed / 4));
+    const jitter = shake
+      ? place(
+          shake * Math.sin(t * 53 + k.id * 1.3),
+          shake * Math.sin(t * 61 + k.id * 2.1),
+        )
+      : at;
+
+    // Off the road: specks of the ground thrown back from the rear wheels.
+    const offRoad = out + reach > edge + (kerbs ? KERB_WIDTH : 0) + 2;
+    if (offRoad && speed > 1.5 && layer === 0 && now - look.sprayAt > 40) {
+      look.sprayAt = now;
+      // The outer rear wheel: the one further from the centreline.
+      const wheels = [-rearAcross, rearAcross].map((side) => place(rearAlong, side));
+      const n = k.near.point;
+      const wheel = wheels.reduce((a, b) =>
+        Math.hypot(a.x - n.x, a.y - n.y) > Math.hypot(b.x - n.x, b.y - n.y) ? a : b,
+      );
+      if (now - look.groundAt > 120) {
+        look.groundAt = now;
+        look.ground = this.groundColour(wheel.x, wheel.y) ?? look.ground;
+      }
+      const count = speed > 4 ? 3 : 2;
+      for (let i = 0; i < count; i++)
+        this.specks.push({
+          x: wheel.x,
+          y: wheel.y,
+          vx: -velocity.x * (0.2 + Math.random() * 0.3) + (Math.random() - 0.5) * 1.2,
+          vy: -velocity.y * (0.2 + Math.random() * 0.3) + (Math.random() - 0.5) * 1.2,
+          colour: shade(look.ground, 0.75 + Math.random() * 0.45),
+          age: 0,
+          layer,
+        });
+    }
+
+    const braking = k.input.throttle < -0.1 && forward > 0.3;
+    this.sprites[k.id].setTexture(`kart-body${braking ? "-lit" : ""}-${k.id}`);
+    return { x: jitter.x + leanX, y: jitter.y + leanY };
+  }
+  /** The colour of the track picture at a world point, or undefined. */
+  groundColour(x: number, y: number) {
+    const key = `track-${this.track.id}${this.easy ? "-easy" : ""}`;
+    if (!this.textures.exists(key)) return undefined;
+    const tex = this.textures.get(key) as Phaser.Textures.CanvasTexture;
+    x = Math.floor(x);
+    y = Math.floor(y);
+    if (x < 0 || y < 0 || x >= tex.width || y >= tex.height) return undefined;
+    const [r, g, b] = tex.context.getImageData(x, y, 1, 1).data;
+    return (r << 16) | (g << 8) | b;
   }
   /** Boost flames from the exhausts and sparks off the rear tyres. */
   drawKartFx(k: Kart) {
@@ -1601,14 +1907,34 @@ class Race extends Phaser.Scene {
       x: x + fx * along - fy * across,
       y: y + fy * along + fx * across,
     });
+    const tail = KART_POINTS.tail;
+    // An exhaust pop: a quick orange flash with a hot core off the tail.
+    const look = this.look[k.id];
+    if (look.pop > 0) {
+      const strength = look.pop / MOTION.pop;
+      const flash = at(tail - 2, 0);
+      const size = 2 + Math.round(strength * 2);
+      g.fillStyle(0xff7a2b, 0.85 * strength).fillRect(
+        Math.round(flash.x - size / 2),
+        Math.round(flash.y - size / 2),
+        size,
+        size,
+      );
+      g.fillStyle(0xffe08a, strength).fillRect(
+        Math.round(flash.x) - 1,
+        Math.round(flash.y) - 1,
+        2,
+        2,
+      );
+    }
     if (k.boost > 0) {
       // Flames flicker in length and shrink as the boost runs out.
       const fade = Math.min(1, k.boost / 0.25);
-      for (const side of [-4, 4]) {
+      for (const side of [-3, 3]) {
         const length = (7 + Math.random() * 8) * (0.5 + 0.5 * fade);
-        const root = at(-12, side),
-          tip = at(-12 - length, side),
-          mid = at(-12 - length * 0.55, side);
+        const root = at(tail, side),
+          tip = at(tail - length, side),
+          mid = at(tail - length * 0.55, side);
         g.lineStyle(4, 0xff6a2b, 0.85).lineBetween(
           root.x,
           root.y,
@@ -1627,8 +1953,9 @@ class Race extends Phaser.Scene {
     if (k.input.drift && k.driftCharge > 0.12) {
       const level = driftLevel(k),
         size = level === 2 ? 2 : 1;
-      for (const side of [-8, 8]) {
-        const wheel = at(-7, side);
+      const { along, across } = KART_POINTS.rearWheel;
+      for (const side of [-across - 1.5, across + 1.5]) {
+        const wheel = at(along, side);
         if (level > 0)
           g.fillStyle(SPARKS[level], 0.35).fillRect(
             Math.round(wheel.x) - 2,
@@ -1638,7 +1965,7 @@ class Race extends Phaser.Scene {
           );
         for (let i = 0; i < 2 + level * 2; i++) {
           const spark = at(
-            -7 - Math.random() * (6 + level * 4),
+            along - Math.random() * (6 + level * 4),
             side + (Math.random() - 0.5) * 7,
           );
           g.fillStyle(SPARKS[level], 1).fillRect(
@@ -1853,6 +2180,7 @@ class Race extends Phaser.Scene {
       this.lastSkidTime = -1;
       this.nextSmokeTime = 0;
       this.tyreSmoke = [];
+      this.specks = [];
       Matter.Events.on(this.sim.engine, "collisionStart", (event) => {
         if (this.state !== "race") return;
         const mine = `kart-${this.playerId}`;
@@ -1900,6 +2228,10 @@ class Race extends Phaser.Scene {
     const makeSmoke = skidSample && this.sim.time >= this.nextSmokeTime;
     if (skidSample) this.lastSkidTime = this.sim.time;
     if (makeSmoke) this.nextSmokeTime = this.sim.time + 0.04;
+    const lookDt = this.state === "pause" ? 0 : Math.min(delta, 100) / 1000;
+    if (this.state === "race" && this.drawnState === "countdown")
+      this.launchAt = this.time.now;
+    this.drawnState = this.state;
     for (const k of this.sim.karts) {
       const s = this.sprites[k.id],
         smooth = this.smoothing[k.id],
@@ -1912,8 +2244,9 @@ class Race extends Phaser.Scene {
         y: pose.y + smooth.y,
         a: pose.a + smooth.a,
       });
+      const body = this.moveKart(k, at, lookDt);
       // Unrounded: SmoothPixels keeps the kart sharp between pixels.
-      s.setPosition(at.x, at.y)
+      s.setPosition(body.x, body.y)
         .setRotation(at.a)
         // Karts on the bridge are drawn above its deck; the rest pass below.
         .setDepth(this.track.layer[k.segment] === LAYER.over ? 8 : 5)
@@ -1929,7 +2262,7 @@ class Race extends Phaser.Scene {
         const length = Math.min(16, (speed - 2.8) * 5);
         for (const side of [-1, 1]) {
           for (let segment = 0; segment < 3; segment++) {
-            const start = 13 + (length * segment) / 3;
+            const start = -KART_POINTS.tail + (length * segment) / 3;
             const end = start + length / 3;
             this.trails.lineStyle(
               1,
@@ -1957,6 +2290,16 @@ class Race extends Phaser.Scene {
       }
     }
     this.drawTyreSmoke(this.state === "pause" ? 0 : Math.min(delta, 100));
+    this.sprites.forEach((s, i) => {
+      this.shadows[i]
+        .setVisible(s.visible)
+        .setPosition(s.x + KART_SHADOW.x, s.y + KART_SHADOW.y)
+        .setRotation(s.rotation)
+        .setDepth(s.depth - 0.2)
+        .setAlpha(s.alpha);
+      for (const wheel of this.wheels[i])
+        wheel.setVisible(s.visible).setDepth(s.depth - 0.05).setAlpha(s.alpha);
+    });
     if (attracting) {
       // runAttract() has placed the camera; the race HUD stays hidden and
       // is not redrawn.
