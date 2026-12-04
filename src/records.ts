@@ -2,11 +2,11 @@ export interface Records {
   lap: number | null;
   race: number | null;
 }
-// v5: karts cruise at 85 km/h with a gearbox, so older times (v4: 95 to
-// 107 km/h) no longer compare. Older versions stay in storage but are not
-// read. Each track keeps its own records.
+// v6: a softer engine that takes 4.4 s to reach fifth gear at 85 km/h, so
+// older times (v5: 85 km/h in 2.4 s) no longer compare. Older versions stay in
+// storage but are not read. Each track keeps its own records.
 export const recordKey = (trackId = "foundry") =>
-  `slipstream.${trackId}.v5.records`;
+  `slipstream.${trackId}.v6.records`;
 export function readRecords(
   storage: Pick<Storage, "getItem">,
   trackId?: string,

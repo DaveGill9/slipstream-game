@@ -405,22 +405,25 @@ test("holding a hard turn at speed loads the tyres until the rear steps out; slo
       Matter.Body.setPosition(k.body, start);
       if (i === 1) {
         Matter.Body.setVelocity(k.body, { x: kmh / 13, y: 0 });
-        k.gear = kmh > 80 ? 5 : kmh > 62 ? 4 : 3;
+        k.gear = kmh > 85 ? 5 : kmh > 62 ? 4 : 3;
       }
       s.step({ ...idle, throttle, steer });
-      if (i % 30 === 0) slip.push(tyreSlip(k.body));
+      if (i % 15 === 0) slip.push(tyreSlip(k.body));
       load = Math.max(load, k.tyreLoad);
     }
     s.destroy();
     tuning.loadGrip = saved;
-    return { slip, load };
+    return { slip, load, most: Math.max(...slip) };
   }
-  const loaded = hold(85, 0.7),
-    fresh = hold(85, 0.7, 0);
-  assert.ok(loaded.slip[0] < 0.16, "the first half second still grips");
-  assert.ok(loaded.slip[2] > 0.3, "after about a second the rear has come round");
-  assert.ok(fresh.slip[2] < 0.16, "without tyre load the same turn holds");
-  assert.ok(hold(85, 0.5).slip[2] < 0.16, "a gentler line can be held");
+  // Flat out (the last few km/h): a hard turn held near the limit loads the
+  // tyres and the rear comes round within a second. Below that a hard turn
+  // scrubs off speed before the tyres load.
+  const loaded = hold(92, 0.7),
+    fresh = hold(92, 0.7, 0);
+  assert.ok(loaded.slip[0] < 0.16, "the first moment still grips");
+  assert.ok(loaded.most > 0.3, "within a second the rear has come round");
+  assert.ok(fresh.most < 0.16, "without tyre load the same turn holds");
+  assert.ok(hold(92, 0.5).most < 0.16, "a gentler line can be held");
   assert.equal(hold(48, 1, tuning.loadGrip, 0.2).load, 0, "slow corners never load the tyres");
 });
 
@@ -452,10 +455,16 @@ test("gearbox: the automatic runs up through five gears, manual waits to change 
     return { gears, log, last: log.at(-1) };
   }
   const flatOut = () => ({ throttle: 1 });
-  const auto = drive(flatOut, { steps: 60 * 5 });
+  const auto = drive(flatOut, { steps: 60 * 6 });
   assert.deepEqual([...auto.gears], [1, 2, 3, 4, 5]);
   const cruise = auto.log.findIndex((p) => p.kmh >= 85) / 60;
-  assert.ok(cruise > 2 && cruise < 2.8, `85 km/h after ${cruise.toFixed(2)} s`);
+  assert.ok(cruise > 3.8 && cruise < 4.8, `85 km/h after ${cruise.toFixed(2)} s`);
+  // Fifth only comes in for the last few km/h.
+  const fifth = auto.log.find((p) => p.gear === 5);
+  assert.ok(fifth.kmh > 81 && fifth.kmh < 84, `fifth at ${fifth.kmh.toFixed(1)} km/h`);
+  // Stopped dead in fourth (after a crash), the automatic drops to first.
+  const crashed = drive(flatOut, { kmh: 1, gear: 4, steps: 30 });
+  assert.equal(crashed.log[20].gear, 1);
   // Held in second, the engine stops at second's limit.
   const second = drive(() => ({ throttle: 1, gear: 2 }), { steps: 60 * 4 });
   assert.ok(second.last.gear === 2 && second.last.kmh < GEARBOX.redline[1] + 1);
@@ -488,13 +497,13 @@ test("gearbox: a manual change up as the lights flash is clean, and a change dow
   k.gear = 3;
   s.step({ ...idle, throttle: 1, gear: 4 });
   assert.ok(k.shifting > 0);
-  // Fifth at 70 km/h into fourth (78): in at once, below tuning.overRev.
+  // Fifth at 70 km/h into fourth (87): in at once, below tuning.overRev.
   Matter.Body.setVelocity(k.body, { x: 70 / 13, y: 0 });
   k.gear = 5;
   k.shifting = 0;
   s.step({ ...idle, gear: 4 });
   assert.equal(k.gear, 4);
-  // Fourth at 75 km/h into third (63): 1.19 of its limit is too far.
+  // Fourth at 75 km/h into third (64): 1.17 of its limit is too far.
   Matter.Body.setVelocity(k.body, { x: 75 / 13, y: 0 });
   k.shifting = 0;
   s.step({ ...idle, gear: 3 });
