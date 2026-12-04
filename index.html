@@ -591,6 +591,44 @@
         position: absolute;
         right: calc(10 * var(--u));
         top: calc(10 * var(--u));
+        display: grid;
+        gap: calc(6 * var(--u));
+        justify-items: end;
+      }
+      /* Gear, rev bar and A / M under the speed. */
+      .hud-gearbox {
+        display: flex;
+        align-items: center;
+        gap: calc(4 * var(--u));
+      }
+      [data-hud="gear"] {
+        color: #f0d278;
+      }
+      .hud-revs {
+        display: flex;
+        gap: var(--u);
+      }
+      .hud-revs i {
+        width: calc(3 * var(--u));
+        height: calc(7 * var(--u));
+        background: #2c4640;
+      }
+      .hud-revs i[data-on="green"] {
+        background: #91c876;
+      }
+      .hud-revs i[data-on="amber"] {
+        background: #f0d278;
+      }
+      .hud-revs i[data-on="red"] {
+        background: #e97262;
+      }
+      .hud-revs-flash i[data-on] {
+        animation: hud-shift 0.16s steps(1) infinite;
+      }
+      @keyframes hud-shift {
+        50% {
+          background: #fff6d8;
+        }
       }
       .hud-banner {
         position: absolute;

@@ -63,6 +63,7 @@ interface SpeedPlan {
   steering: number;
   fastSteering: number;
   lateralGrip: number;
+  gripFade: number;
   powerLimit: number;
   speed: Float64Array;
 }
@@ -266,12 +267,13 @@ export function racingLine(track: Track): Line {
 
 /** Plan from the line's curvature and current steering, including braking room. */
 function plannedSpeeds(line: Line, powerLimit: number, easy: boolean) {
-  const { steering, fastSteering, lateralGrip } = tuning;
+  const { steering, fastSteering, lateralGrip, gripFade } = tuning;
   const cached = line.speedPlans.get(easy);
   if (
     cached?.steering === steering &&
     cached.fastSteering === fastSteering &&
     cached.lateralGrip === lateralGrip &&
+    cached.gripFade === gripFade &&
     cached.powerLimit === powerLimit
   ) return cached.speed;
 
@@ -299,7 +301,14 @@ function plannedSpeeds(line: Line, powerLimit: number, easy: boolean) {
         Math.sqrt(speed[(i + 1) % line.count] ** 2 + 2 * AI.brake * step),
       );
 
-  line.speedPlans.set(easy, { steering, fastSteering, lateralGrip, powerLimit, speed });
+  line.speedPlans.set(easy, {
+    steering,
+    fastSteering,
+    lateralGrip,
+    gripFade,
+    powerLimit,
+    speed,
+  });
   return speed;
 }
 
@@ -340,18 +349,18 @@ export const LEVELS: Record<
   }
 > = {
   relaxed: {
-    pace: [0.75, 0.85],
+    pace: [0.72, 0.82],
     top: 0.86,
-    power: [0.7, 0.81],
+    power: [0.66, 0.77],
     line: [0.5, 0.8],
     brave: 0.2,
     drifts: 0.25,
     pads: 0.4,
   },
   normal: {
-    pace: [0.9, 1],
+    pace: [0.88, 0.98],
     top: 1,
-    power: [0.88, 1],
+    power: [0.82, 0.96],
     line: [0.75, 1],
     brave: 0.65,
     drifts: 0.7,

@@ -12,8 +12,13 @@ export interface AudioSettings {
   muted: boolean;
 }
 export interface DriveState {
-  /** Speed as a fraction of top speed. */
+  /** Speed in km/h, as on the HUD. */
   speed: number;
+  gear: number;
+  /** Engine revs, 0 to 1 at the gear's limit. */
+  revs: number;
+  /** In the middle of a gear change. */
+  shifting: boolean;
   throttle: number;
   /** Tyre slip intensity, 0 to 1. */
   skid: number;
@@ -26,13 +31,17 @@ export interface Traffic {
   distance: number;
   /** -1 (left of the screen) to 1 (right). */
   pan: number;
-  /** Speed as a fraction of top speed. */
+  /** Speed in km/h, as on the HUD. */
   speed: number;
+  gear: number;
+  revs: number;
   throttle: number;
 }
 interface EngineVoice {
   osc: OscillatorNode;
   sub: OscillatorNode;
+  rasp: OscillatorNode;
+  raspGain: GainNode;
   filter: BiquadFilterNode;
   gain: GainNode;
   pan?: StereoPannerNode;
@@ -41,12 +50,17 @@ interface EngineVoice {
 }
 /** Other karts are heard up to this far away, the nearest few at once. */
 const HEARING = { distance: 520, voices: 4 };
-/** Engine note: four pretend gears, so the pitch climbs, drops and climbs. */
-const enginePitch = (ratio: number) => {
-  const gear = Math.min(3, Math.floor(ratio * 4)),
-    rev = ratio * 4 - gear;
-  return 62 + gear * 22 + rev * 80;
+/** Engine note from the kart's gear (1 to 5) and revs (0 at idle, 1 at
+ * the gear's limit; see GEARBOX in src/simulation.ts). Revs climb through
+ * each gear and drop at a change, a little less in the higher gears, so
+ * the note gets higher and sharper as the kart gets faster. */
+export const engineNote = (gear: number, revs: number) => {
+  const rev = Math.max(0, Math.min(1.02, revs));
+  return { rev, pitch: 78 * 2 ** (rev * 2.1) * (1 + (gear - 1) * 0.05) };
 };
+/** On the rev limiter the engine cuts in and out about 14 times a second. */
+const limiterCut = (rev: number, throttle: number, time: number) =>
+  rev >= 0.985 && throttle > 0 && Math.floor(time * 28) % 2 === 1;
 type ToneOptions = {
   type?: OscillatorType;
   volume?: number;
@@ -61,6 +75,9 @@ export class GameAudio {
   private sfxGain!: GainNode;
   private engine!: OscillatorNode;
   private engineSub!: OscillatorNode;
+  private engineRasp!: OscillatorNode;
+  private engineRaspGain!: GainNode;
+  private engineSubGain!: GainNode;
   private engineFilter!: BiquadFilterNode;
   private engineGain!: GainNode;
   private skidGain!: GainNode;
@@ -138,23 +155,31 @@ export class GameAudio {
     this.musicFade = gain(this.musicWanted ? 1 : 0, this.musicGain);
     this.sfxGain = gain(0, this.master);
     this.apply();
-    // Engine: a saw with a square an octave below, through a low-pass that
-    // opens up with speed.
+    // Engine: a saw with a square an octave below for body and one an
+    // octave above for rasp, through a low-pass that opens up (and rings a
+    // little) as the revs rise: low and round at idle, sharp near the top.
     this.engineGain = gain(0, this.sfxGain);
     this.engineFilter = ctx.createBiquadFilter();
     this.engineFilter.type = "lowpass";
-    this.engineFilter.frequency.value = 300;
+    this.engineFilter.frequency.value = 400;
     this.engineFilter.connect(this.engineGain);
     this.engine = ctx.createOscillator();
     this.engine.type = "sawtooth";
-    this.engine.frequency.value = 70;
+    this.engine.frequency.value = 78;
     this.engine.connect(this.engineFilter);
     this.engineSub = ctx.createOscillator();
     this.engineSub.type = "square";
-    this.engineSub.frequency.value = 35;
-    this.engineSub.connect(gain(0.5, this.engineFilter));
+    this.engineSub.frequency.value = 39;
+    this.engineSubGain = gain(0.5, this.engineFilter);
+    this.engineSub.connect(this.engineSubGain);
+    this.engineRasp = ctx.createOscillator();
+    this.engineRasp.type = "square";
+    this.engineRasp.frequency.value = 156;
+    this.engineRaspGain = gain(0, this.engineFilter);
+    this.engineRasp.connect(this.engineRaspGain);
     this.engine.start();
     this.engineSub.start();
+    this.engineRasp.start();
     // One looping noise source feeds the tyre squeal and the wind.
     this.noise = ctx.createBuffer(1, ctx.sampleRate * 2, ctx.sampleRate);
     const samples = this.noise.getChannelData(0);
@@ -299,15 +324,31 @@ export class GameAudio {
     const ctx = this.ctx;
     if (!ctx) return;
     const t = ctx.currentTime;
-    const ratio = Math.max(0, Math.min(1.15, state?.speed ?? 0));
-    const pitch = enginePitch(ratio);
+    const kmh = Math.max(0, state?.speed ?? 0),
+      ratio = Math.min(1.15, kmh / 100),
+      { rev, pitch: note } = engineNote(state?.gear ?? 1, state?.revs ?? 0),
+      cut = !!state && limiterCut(rev, state.throttle, t),
+      pitch = note * (cut ? 0.96 : 1);
     this.engine.frequency.setTargetAtTime(pitch, t, 0.05);
     this.engineSub.frequency.setTargetAtTime(pitch / 2, t, 0.05);
-    this.engineFilter.frequency.setTargetAtTime(350 + ratio * 1700, t, 0.05);
-    this.engineGain.gain.setTargetAtTime(
-      state ? 0.05 + 0.06 * state.throttle + 0.03 * ratio : 0,
+    this.engineRasp.frequency.setTargetAtTime(pitch * 2, t, 0.05);
+    this.engineSubGain.gain.setTargetAtTime(0.5 - 0.25 * rev, t, 0.05);
+    this.engineRaspGain.gain.setTargetAtTime(0.35 * rev * rev, t, 0.05);
+    this.engineFilter.frequency.setTargetAtTime(
+      450 + rev * 2400 + ratio * 900,
       t,
-      0.06,
+      0.05,
+    );
+    this.engineFilter.Q.setTargetAtTime(0.7 + 2.3 * rev, t, 0.05);
+    this.engineGain.gain.setTargetAtTime(
+      state
+        ? (0.055 + 0.06 * state.throttle + 0.04 * rev) *
+            // A gear change dips the note; the limiter chops it.
+            (state.shifting ? 0.6 : 1) *
+            (cut ? 0.55 : 1)
+        : 0,
+      t,
+      cut ? 0.01 : 0.03,
     );
     const skid = state?.skid ?? 0;
     this.skidFilter.frequency.setTargetAtTime(1700 + 1400 * skid, t, 0.04);
@@ -351,6 +392,8 @@ export class GameAudio {
         const voice: EngineVoice = {
           osc: ctx.createOscillator(),
           sub: ctx.createOscillator(),
+          rasp: ctx.createOscillator(),
+          raspGain: ctx.createGain(),
           filter: ctx.createBiquadFilter(),
           gain: ctx.createGain(),
           pan: ctx.createStereoPanner?.(),
@@ -358,17 +401,21 @@ export class GameAudio {
         };
         voice.osc.type = "sawtooth";
         voice.sub.type = "square";
+        voice.rasp.type = "square";
+        voice.raspGain.gain.value = 0;
         voice.filter.type = "lowpass";
         voice.gain.gain.value = 0;
         const sub = ctx.createGain();
         sub.gain.value = 0.5;
         voice.osc.connect(voice.filter);
         voice.sub.connect(sub).connect(voice.filter);
+        voice.rasp.connect(voice.raspGain).connect(voice.filter);
         voice.filter.connect(voice.gain);
         if (voice.pan) voice.gain.connect(voice.pan).connect(this.sfxGain);
         else voice.gain.connect(this.sfxGain);
         voice.osc.start();
         voice.sub.start();
+        voice.rasp.start();
         this.voices.push(voice);
       }
     const near = karts
@@ -390,15 +437,24 @@ export class GameAudio {
         v.gain.gain.setTargetAtTime(0, t, 0.1);
         continue;
       }
-      const ratio = Math.max(0, Math.min(1.15, k.speed)),
+      const kmh = Math.max(0, k.speed),
+        ratio = Math.min(1.15, kmh / 100),
+        note = engineNote(k.gear, k.revs),
         // Every kart has its own engine note, so they can be told apart.
-        pitch = enginePitch(ratio) * (0.93 + (k.id % 5) * 0.035),
+        pitch = note.pitch * (0.93 + (k.id % 5) * 0.035),
         close = 1 - k.distance / HEARING.distance;
       v.osc.frequency.setTargetAtTime(pitch, t, 0.06);
       v.sub.frequency.setTargetAtTime(pitch / 2, t, 0.06);
-      v.filter.frequency.setTargetAtTime(300 + ratio * 1400, t, 0.06);
+      v.rasp.frequency.setTargetAtTime(pitch * 2, t, 0.06);
+      v.raspGain.gain.setTargetAtTime(0.3 * note.rev * note.rev, t, 0.06);
+      v.filter.frequency.setTargetAtTime(
+        350 + note.rev * 2000 + ratio * 700,
+        t,
+        0.06,
+      );
+      v.filter.Q.setTargetAtTime(0.7 + 1.8 * note.rev, t, 0.06);
       v.gain.gain.setTargetAtTime(
-        (0.025 + 0.035 * k.throttle + 0.02 * ratio) * close * close,
+        (0.025 + 0.035 * k.throttle + 0.02 * note.rev) * close * close,
         t,
         0.08,
       );

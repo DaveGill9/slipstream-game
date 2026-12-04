@@ -23,6 +23,9 @@ export interface NetKart {
   driftCharge: number;
   driftDir: number;
   railTurn: number;
+  tyreLoad: number;
+  gear: number;
+  shifting: number;
   segment: number;
   input: Input;
 }

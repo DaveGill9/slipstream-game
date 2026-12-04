@@ -18,6 +18,8 @@ try {
 const unit = () =>
   Math.max(1, Math.round((innerHeight * devicePixelRatio) / 450));
 const MAP = { width: 120, height: 80, pad: 8 };
+/** Lights in the rev bar beside the gear. */
+const REV_LIGHTS = 10;
 export interface HudMap {
   points: { x: number; y: number }[];
   world: { width: number; height: number };
@@ -45,7 +47,10 @@ export class Hud {
           <span class="hud-dim">BEST</span><span data-hud="bestLap"></span>
         </div>
       </div>
-      <div class="hud-panel hud-speed"><span data-hud="speed"></span> <span class="hud-dim">KM/H</span></div>
+      <div class="hud-panel hud-speed">
+        <span><span data-hud="speed"></span> <span class="hud-dim">KM/H</span></span>
+        <span class="hud-gearbox"><span data-hud="gear"></span><span class="hud-revs">${"<i></i>".repeat(REV_LIGHTS)}</span><span class="hud-dim" data-hud="gearMode"></span></span>
+      </div>
       <div class="hud-callout" data-hud="callout"></div>
       <div class="hud-banner" data-hud="banner"></div>
       <div class="hud-watch"><span class="hud-keycap">A</span><span class="hud-dim">WATCHING</span> <span data-hud="watch"></span><span class="hud-keycap">D</span></div>
@@ -83,6 +88,21 @@ export class Hud {
     if (this.shown.speedColor === color) return;
     this.shown.speedColor = color;
     this.nodes.speed.style.color = color;
+  }
+  /** Gear, a rev bar (green, then amber, then red near the limit) and
+   * A or M for automatic or manual. The bar flashes when it is time to
+   * change up. */
+  gearbox(gear: number, revs: number, manual: boolean, flash: boolean) {
+    this.set({ gear: String(gear), gearMode: manual ? "M" : "A" });
+    const lit = Math.round(Math.min(1, revs) * REV_LIGHTS);
+    const key = `${lit}${flash}`;
+    if (this.shown.revs === key) return;
+    this.shown.revs = key;
+    const bar = this.root.querySelector<HTMLElement>(".hud-revs")!;
+    bar.classList.toggle("hud-revs-flash", flash);
+    bar.querySelectorAll("i").forEach((light, i) => {
+      light.dataset.on = i < lit ? (i >= 8 ? "red" : i >= 6 ? "amber" : "green") : "";
+    });
   }
   /** A short race message at the top of the screen ("FINAL LAP"). The
    * tone picks its colour: "lead", "fastest" or "final". */
