@@ -310,6 +310,13 @@ export function steeringMomentum(angularVelocity: number, drift: boolean) {
   return Math.max(-limit, Math.min(limit, angularVelocity));
 }
 
+/** The kart's collision body: as long as the car is drawn (src/kartArt.ts),
+ * a little narrower than its wheels. */
+export const KART_SIZE = { length: 26, width: 14 };
+/** Turning inertia of the original 22 x 14 body at the kart's mass, kept
+ * so handling did not change when the body grew to match the car. */
+const KART_INERTIA = Matter.Bodies.rectangle(0, 0, 22, 14, { mass: 1.1 })
+  .inertia;
 export class Kart {
   body: Matter.Body;
   previousPosition: { x: number; y: number };
@@ -356,7 +363,7 @@ export class Kart {
     y: number,
   ) {
     this.previousPosition = { x, y };
-    this.body = Matter.Bodies.rectangle(x, y, 22, 14, {
+    this.body = Matter.Bodies.rectangle(x, y, KART_SIZE.length, KART_SIZE.width, {
       mass: 1.1,
       frictionAir: 0.012,
       friction: 0.03,
@@ -364,6 +371,9 @@ export class Kart {
       label: `kart-${id}`,
       collisionFilter: { category: 2, mask: 0xffffffff, group: 0 },
     });
+    // Turning keeps the weight of the old 22 x 14 body, so only the
+    // collision shape grew with the car's picture.
+    Matter.Body.setInertia(this.body, KART_INERTIA);
   }
 }
 export class Simulation {
@@ -807,7 +817,7 @@ export class Simulation {
     const b = k.body,
       n = k.near;
     // Unit vector out from the centreline, and how far the kart's body
-    // (22 x 14) reaches that way: more nose-on than side-on.
+    // reaches that way: more nose-on than side-on.
     const out = {
       x: (b.position.x - n.point.x) / (n.distance || 1),
       y: (b.position.y - n.point.y) / (n.distance || 1),
@@ -815,8 +825,8 @@ export class Simulation {
     const cos = Math.cos(b.angle),
       sin = Math.sin(b.angle);
     const body =
-      Math.abs(cos * out.x + sin * out.y) * 11 +
-      Math.abs(-sin * out.x + cos * out.y) * 7;
+      Math.abs(cos * out.x + sin * out.y) * (KART_SIZE.length / 2) +
+      Math.abs(-sin * out.x + cos * out.y) * (KART_SIZE.width / 2);
     if (n.distance + body > ROAD / 2 - EASY.reach) {
       const a = atDistance(n.progress - 8),
         c = atDistance(n.progress + 8),
