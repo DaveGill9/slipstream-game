@@ -10,6 +10,7 @@ import {
   driftLevel,
   tyreSlip,
   tyreGripExcess,
+  GEARBOX,
 } from "./simulation.ts";
 import { tracks, LAYER } from "./track.ts";
 const {
@@ -383,6 +384,90 @@ test("fast turns can saturate the tyres, and lifting or countersteering catches 
   });
   assert.ok(caught.slip > turn({ boost: 0.8, easy: true }).slip + 0.045);
   assert.ok(caught.after < caught.slip / 2);
+});
+
+test("holding a hard turn at speed loads the tyres until the rear steps out; slow turns never do", () => {
+  // Walls are taken away and the kart is held in place, so only its speed
+  // and spin matter.
+  function hold(kmh, steer, loadGrip = tuning.loadGrip, throttle = 1) {
+    const saved = tuning.loadGrip;
+    tuning.loadGrip = loadGrip;
+    const s = new Simulation(1, new Set([0]), tracks.foundry, LAPS);
+    const k = s.karts[0];
+    for (const body of Matter.Composite.allBodies(s.engine.world))
+      if (body.label === "wall") Matter.Composite.remove(s.engine.world, body);
+    const start = { ...k.body.position };
+    const slip = [];
+    let load = 0;
+    for (let i = 1; i <= 90; i++) {
+      Matter.Body.setPosition(k.body, start);
+      if (i === 1) {
+        Matter.Body.setVelocity(k.body, { x: kmh / 13, y: 0 });
+        k.gear = kmh > 90 ? 5 : kmh > 70 ? 4 : 3;
+      }
+      s.step({ ...idle, throttle, steer });
+      if (i % 30 === 0) slip.push(tyreSlip(k.body));
+      load = Math.max(load, k.tyreLoad);
+    }
+    s.destroy();
+    tuning.loadGrip = saved;
+    return { slip, load };
+  }
+  const loaded = hold(95, 0.65),
+    fresh = hold(95, 0.65, 0);
+  assert.ok(loaded.slip[0] < 0.16, "the first half second still grips");
+  assert.ok(loaded.slip[2] > 0.3, "after about a second the rear has come round");
+  assert.ok(fresh.slip[2] < 0.16, "without tyre load the same turn holds");
+  assert.ok(hold(95, 0.5).slip[2] < 0.16, "a gentler line can be held");
+  assert.equal(hold(48, 1, tuning.loadGrip, 0.2).load, 0, "slow corners never load the tyres");
+});
+
+test("gearbox: the automatic runs up through five gears, manual waits to change down and engine braking swings the rear", () => {
+  // The kart is held in place on a wall-free copy of the track and pointed
+  // along x, so only its speed and spin matter.
+  function drive(input, { kmh = 0, gear = 1, steps = 60, easy = false } = {}) {
+    const s = new Simulation(1, new Set([0]), tracks.foundry, LAPS, false, easy);
+    const k = s.karts[0];
+    for (const body of Matter.Composite.allBodies(s.engine.world))
+      if (body.label === "wall") Matter.Composite.remove(s.engine.world, body);
+    const start = { ...k.body.position };
+    Matter.Body.setAngle(k.body, 0);
+    Matter.Body.setVelocity(k.body, { x: kmh / 13, y: 0 });
+    k.gear = gear;
+    const gears = new Set(), log = [];
+    for (let i = 1; i <= steps; i++) {
+      Matter.Body.setPosition(k.body, start);
+      if (!input(i).steer) {
+        Matter.Body.setAngle(k.body, 0);
+        Matter.Body.setAngularVelocity(k.body, 0);
+        Matter.Body.setVelocity(k.body, { x: k.body.velocity.x, y: 0 });
+      }
+      s.step({ ...idle, ...input(i) });
+      gears.add(k.gear);
+      log.push({ kmh: k.body.speed * 13, gear: k.gear, angle: k.body.angle });
+    }
+    s.destroy();
+    return { gears, log, last: log.at(-1) };
+  }
+  const flatOut = () => ({ throttle: 1 });
+  const auto = drive(flatOut, { steps: 60 * 5 });
+  assert.deepEqual([...auto.gears], [1, 2, 3, 4, 5]);
+  const hundred = auto.log.findIndex((p) => p.kmh >= 100) / 60;
+  assert.ok(hundred > 3.6 && hundred < 4.5, `100 km/h after ${hundred.toFixed(2)} s`);
+  // Held in second, the engine stops at second's limit.
+  const second = drive(() => ({ throttle: 1, gear: 2 }), { steps: 60 * 4 });
+  assert.ok(second.last.gear === 2 && second.last.kmh < GEARBOX.redline[1] + 1);
+  // Changing down from 95 km/h into third waits until third can take it.
+  const down = drive(() => ({ throttle: 0, gear: 3 }), { kmh: 95, gear: 5, steps: 90 });
+  for (const p of down.log)
+    if (p.gear === 3) assert.ok(p.kmh <= GEARBOX.redline[2] * GEARBOX.overRev + 0.5);
+  assert.equal(down.last.gear, 3);
+  // Easy mode is always automatic.
+  assert.equal(drive(() => ({ throttle: 1, gear: 1 }), { steps: 120, easy: true }).last.gear > 1, true);
+  // Off the throttle into a bend, a low gear swings the kart round further.
+  const bend = (gear) =>
+    drive(() => ({ throttle: 0, steer: 1, gear }), { kmh: 95, gear: 5, steps: 30 }).last.angle;
+  assert.ok(bend(3) > bend(5) + 0.1, `${bend(3).toFixed(2)} vs ${bend(5).toFixed(2)} rad`);
 });
 
 test("holding a slide charges a drift boost that fires on release", () => {

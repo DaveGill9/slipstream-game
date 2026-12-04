@@ -59,6 +59,7 @@ test("server snapshot replay preserves steering momentum through an oversteer re
   const serverKart = room.sim.karts[0];
   Matter.Body.setPosition(serverKart.body, { x: 1120, y: 1290 });
   Matter.Body.setVelocity(serverKart.body, { x: 92 / 13, y: 0 });
+  serverKart.gear = 5;
   serverKart.boost = 0.8;
   for (let i = 1; i <= 22; i++) {
     room.message(a, { type: "input", seq: i, throttle: 1, steer: 1 });
@@ -78,7 +79,7 @@ test("server snapshot replay preserves steering momentum through an oversteer re
       Matter.Body.setAngle(k.body, remote.angle);
       Matter.Body.setAngularVelocity(k.body, remote.angular);
       k.previousPosition = { ...k.body.position };
-      for (const key of ["grip", "segment", "boost", "driftCharge", "driftDir", "railTurn"])
+      for (const key of ["grip", "segment", "boost", "driftCharge", "driftDir", "railTurn", "tyreLoad", "gear", "shifting"])
         k[key] = remote[key];
     }
     const idle = { throttle: 0, steer: 0, drift: false };

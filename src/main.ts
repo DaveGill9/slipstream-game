@@ -53,6 +53,8 @@ import {
   driftLevel,
   tyreSlip,
   tyreGripExcess,
+  GEARS,
+  gearRevs,
   type Input,
   type Kart,
 } from "./simulation";
@@ -74,6 +76,9 @@ interface Options {
   /** Kart-up camera (turns so the kart drives up the screen). null = not
    * chosen yet: on in easy mode, off otherwise. */
   kartUp: boolean | null;
+  /** Manual gears (Q / E); automatic otherwise. Easy mode is always
+   * automatic. */
+  manual: boolean;
 }
 const loadOptions = (): Options => {
   const options: Options = {
@@ -81,6 +86,7 @@ const loadOptions = (): Options => {
     easy: false,
     skill: "normal",
     kartUp: null,
+    manual: false,
   };
   try {
     const data = JSON.parse(localStorage.getItem(optionsKey) || "{}");
@@ -89,6 +95,7 @@ const loadOptions = (): Options => {
     if (typeof data?.easy === "boolean") options.easy = data.easy;
     if (SKILLS.includes(data?.skill)) options.skill = data.skill;
     if (typeof data?.kartUp === "boolean") options.kartUp = data.kartUp;
+    if (typeof data?.manual === "boolean") options.manual = data.manual;
   } catch {
     /* Storage may be disabled: use the defaults. */
   }
@@ -127,6 +134,11 @@ const names = [
 // quickly a correction is blended away.
 const MAX_REPLAY_STEPS = 20;
 const SMOOTHING_MS = 150;
+/** A quiet tyre squeal as the tyres load up in a long hard turn, so the
+ * player hears the rear is about to go before it does (sound only: skid
+ * marks wait for the slide itself). */
+const loadSqueal = (k: Kart) =>
+  Phaser.Math.Clamp((k.tyreLoad - 0.3) / 0.7, 0, 1) * 0.45;
 /**
  * The moving background behind the menus and the online lobby: computer
  * karts lap a circuit while the camera drifts slowly across it in a straight
@@ -212,6 +224,10 @@ class Race extends Phaser.Scene {
   lastView = -1;
   /** Taps of A / D (or the arrows) not yet used to change who we watch. */
   watchStep = 0;
+  /** Manual gears: the gear asked for, and taps of Q (down) / E (up) not
+   * yet added to it (counted from keydown, like watchStep). */
+  wantGear = 1;
+  gearStep = 0;
   /** Easy mode (online, set by the host): guard rails are painted at the
    * road edge and the camera turns so the kart always drives up the screen. */
   easy = false;
@@ -309,7 +325,7 @@ class Race extends Phaser.Scene {
     );
     for (const sprite of this.sprites) this.sharpen(sprite);
     this.keys = this.input.keyboard!.addKeys(
-      "W,A,S,D,UP,DOWN,LEFT,RIGHT,SPACE,R,ESC,ENTER,F2,M,V",
+      "W,A,S,D,UP,DOWN,LEFT,RIGHT,SPACE,R,ESC,ENTER,F2,M,V,G",
     ) as typeof this.keys;
     this.input.keyboard!.addCapture(["SPACE", "UP", "DOWN", "LEFT", "RIGHT"]);
     // Spectator camera: every tap counts, however short (see update()).
@@ -320,6 +336,8 @@ class Race extends Phaser.Scene {
         this.watchStep++;
       if (event.code === "Space" || event.code === "Enter")
         this.skipFlyover = true;
+      if (event.code === "KeyQ") this.gearStep--;
+      if (event.code === "KeyE") this.gearStep++;
     });
     this.scale.on("resize", () => this.layout());
     this.layout();
@@ -674,6 +692,17 @@ class Race extends Phaser.Scene {
       /* The choice still applies for this visit. */
     }
   }
+  /** Manual gears in this race (never in easy mode). */
+  get manual() {
+    return this.options.manual && !this.easy;
+  }
+  setManual(on: boolean) {
+    this.options.manual = on;
+    this.saveOptions();
+    // Switching mid-race carries on from the gear the kart is in.
+    this.wantGear = this.sim?.karts[this.playerId]?.gear ?? 1;
+    this.gearStep = 0;
+  }
   setKartUp(on: boolean) {
     this.options.kartUp = on;
     this.saveOptions();
@@ -846,6 +875,13 @@ class Race extends Phaser.Scene {
         (on) => this.setKartUp(on),
         "view",
       )
+      .heading("GEARS")
+      .toggle(
+        "MANUAL GEARS (Q DOWN / E UP)  [G]",
+        this.options.manual,
+        (on) => this.setManual(on),
+        "gears",
+      )
       .heading("CONTROLS")
       .keys([
         ["W / ↑", "ACCELERATE"],
@@ -854,6 +890,8 @@ class Race extends Phaser.Scene {
         ["SPACE", "HOLD TO SLIDE, RELEASE TO GRIP"],
         ["DRIFT BOOST", "SLIDE THROUGH A TURN, LET GO FOR A KICK"],
         ["R", "RESET TO TRACK (1.5s PENALTY)"],
+        ["Q / E", "GEAR DOWN / UP (MANUAL GEARS)"],
+        ["G", "AUTOMATIC / MANUAL GEARS"],
         ["V", "SWITCH CAMERA VIEW"],
         ["ESC", "PIT MENU"],
         ["F2", "ENGINEERING PANEL (SOLO ONLY)"],
@@ -1358,6 +1396,9 @@ class Race extends Phaser.Scene {
         "driftCharge",
         "driftDir",
         "railTurn",
+        "tyreLoad",
+        "gear",
+        "shifting",
         "segment",
       ] as const)
         k[key] = remote[key];
@@ -1416,6 +1457,10 @@ class Race extends Phaser.Scene {
       fastSteering: 0.05,
       grip: 0.02,
       lateralGrip: 0.01,
+      gripFade: 0.02,
+      loadGrip: 0.05,
+      loadBuild: 0.1,
+      loadRelax: 0.5,
       driftGrip: 0.005,
       recovery: 0.005,
       bounce: 0.05,
@@ -1439,7 +1484,13 @@ class Race extends Phaser.Scene {
           const k = key as keyof typeof tuning;
           this.tunedSession = true;
           const value = tuning[k] + sign * steps[k];
-          const max = k === "fastSteering" || k === "angularDamping" ? 1 : Infinity;
+          const max =
+            k === "fastSteering" ||
+            k === "angularDamping" ||
+            k === "gripFade" ||
+            k === "loadGrip"
+              ? 1
+              : Infinity;
           const min = k === "angularDamping" ? steps.angularDamping : 0.00001;
           tuning[k] = Math.max(min, Math.min(max, value));
           this.showDebug();
@@ -1617,6 +1668,13 @@ class Race extends Phaser.Scene {
       );
       if (box) box.checked = this.kartUp;
     }
+    if (pressed("G")) {
+      this.setManual(!this.options.manual);
+      const box = document.querySelector<HTMLInputElement>(
+        ".room-board .menu-check input[data-gears]",
+      );
+      if (box) box.checked = this.options.manual;
+    }
     if (pressed("ESC")) {
       if (this.state === "race" || this.state === "countdown") this.pause();
       else if (this.state === "pause") this.resume();
@@ -1628,10 +1686,14 @@ class Race extends Phaser.Scene {
     if (pressed("R") && this.state === "race") {
       const me = this.sim.karts[this.playerId];
       if (me && !me.resetRemaining && !me.finish) audio.reset();
+      // A reset puts the kart back in first.
+      this.wantGear = 1;
       if (this.online) this.pendingReset = true;
       else this.sim.resetKart(this.sim.karts[0]);
     }
     if (this.state === "countdown") {
+      // Every race starts in first.
+      this.wantGear = 1;
       if (!this.online) this.countdown -= Math.min(delta, 100) / 1000;
       // Space or Enter skips the flyover (solo, straight to the countdown).
       if (this.skipFlyover && this.flyoverAt() !== null) {
@@ -1671,12 +1733,20 @@ class Race extends Phaser.Scene {
     if (this.state === "race" || onlineRunning) {
       this.accumulator += Math.min(delta, 100);
       const down = (...ks: string[]) => ks.some((k) => this.keys[k].isDown);
-      const input =
+      if (this.state === "race")
+        this.wantGear = Phaser.Math.Clamp(
+          this.wantGear + this.gearStep,
+          1,
+          GEARS,
+        );
+      this.gearStep = 0;
+      const input: Input =
         this.state === "race"
           ? {
               throttle: down("W", "UP") ? 1 : down("S", "DOWN") ? -0.65 : 0,
               steer: (down("D", "RIGHT") ? 1 : 0) - (down("A", "LEFT") ? 1 : 0),
               drift: down("SPACE"),
+              gear: this.manual ? this.wantGear : 0,
             }
           : { throttle: 0, steer: 0, drift: false };
       while (this.accumulator >= 1000 / 60) {
@@ -1768,9 +1838,15 @@ class Race extends Phaser.Scene {
     audio.drive(
       onTrack && !player.finish
         ? {
-            speed: Math.hypot(b.velocity.x, b.velocity.y) / tuning.topSpeed,
+            speed: Math.hypot(b.velocity.x, b.velocity.y) * 13,
+            gear: player.gear,
+            revs: gearRevs(player.gear, Math.hypot(b.velocity.x, b.velocity.y)),
+            shifting: player.shifting > 0,
             throttle: Math.abs(player.input.throttle),
-            skid: this.state === "race" ? this.skidIntensity(player) : 0,
+            skid:
+              this.state === "race"
+                ? Math.max(this.skidIntensity(player), loadSqueal(player))
+                : 0,
             draft: player.draft,
           }
         : null,
@@ -2005,7 +2081,9 @@ class Race extends Phaser.Scene {
                       (onScreen(k.body.position.x, k.body.position.y).x -
                         cam.width / 2) /
                       (cam.width / 2),
-                    speed: k.body.speed / tuning.topSpeed,
+                    speed: k.body.speed * 13,
+                    gear: k.gear,
+                    revs: gearRevs(k.gear, k.body.speed),
                     throttle: Math.abs(k.input.throttle),
                   },
                 ],
@@ -2069,6 +2147,14 @@ class Race extends Phaser.Scene {
         Math.round(Math.hypot(b.velocity.x, b.velocity.y) * 13),
       ).padStart(3, "0"),
     });
+    const revs = gearRevs(player.gear, Math.hypot(b.velocity.x, b.velocity.y)),
+      manual = (player.input.gear ?? 0) > 0;
+    hud.gearbox(
+      player.gear,
+      revs,
+      manual,
+      manual && player.gear < GEARS && revs >= 0.92 && player.input.throttle > 0,
+    );
     const level = driftLevel(player);
     if (this.state === "race") {
       if (player.boost > this.lastBoost + 0.05) audio.boost();

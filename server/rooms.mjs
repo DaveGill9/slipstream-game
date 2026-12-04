@@ -10,6 +10,7 @@ import {
   SERIES,
   INTRO,
   COUNTDOWN,
+  GEARS,
 } from "../src/simulation.ts";
 import { tracks, defaultTrack } from "../src/track.ts";
 const idle = () => ({ throttle: 0, steer: 0, drift: false });
@@ -236,6 +237,10 @@ export class Room {
         throttle: Math.max(-0.65, Math.min(1, t)),
         steer: Math.max(-1, Math.min(1, s)),
         drift: data.drift === true,
+        // 0 is automatic; 1 to GEARS is a manual driver's choice.
+        gear: Number.isInteger(data.gear)
+          ? Math.max(0, Math.min(GEARS, data.gear))
+          : 0,
       };
       if (data.reset === true) this.sim.resetKart(this.sim.karts[m.kart]);
     }
@@ -382,6 +387,9 @@ export class Room {
           driftCharge: round(k.driftCharge, 1000),
           driftDir: k.driftDir,
           railTurn: round(k.railTurn, 1000),
+          tyreLoad: round(k.tyreLoad, 10000),
+          gear: k.gear,
+          shifting: round(k.shifting, 1000),
           segment: k.segment,
           input: k.input,
         })) || [],
