@@ -26,6 +26,7 @@ export interface NetKart {
   tyreLoad: number;
   gear: number;
   shifting: number;
+  gridRevs: number;
   segment: number;
   input: Input;
 }

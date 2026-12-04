@@ -11,6 +11,7 @@ import {
   tyreSlip,
   tyreGripExcess,
   GEARBOX,
+  GRID,
 } from "./simulation.ts";
 import { tracks, LAYER } from "./track.ts";
 const {
@@ -362,6 +363,7 @@ test("fast turns can saturate the tyres, and lifting or countersteering catches 
     const k = s.karts[0];
     Matter.Body.setPosition(k.body, { x: 1120, y: 1290 });
     Matter.Body.setVelocity(k.body, { x: (boost ? 92 : 80) / 13, y: 0 });
+    k.gear = boost ? 5 : 4;
     k.boost = boost;
     for (let i = 0; i < 22; i++) s.step({ ...idle, throttle: 1, steer });
     const slip = tyreSlip(k.body);
@@ -403,7 +405,7 @@ test("holding a hard turn at speed loads the tyres until the rear steps out; slo
       Matter.Body.setPosition(k.body, start);
       if (i === 1) {
         Matter.Body.setVelocity(k.body, { x: kmh / 13, y: 0 });
-        k.gear = kmh > 90 ? 5 : kmh > 70 ? 4 : 3;
+        k.gear = kmh > 80 ? 5 : kmh > 62 ? 4 : 3;
       }
       s.step({ ...idle, throttle, steer });
       if (i % 30 === 0) slip.push(tyreSlip(k.body));
@@ -413,12 +415,12 @@ test("holding a hard turn at speed loads the tyres until the rear steps out; slo
     tuning.loadGrip = saved;
     return { slip, load };
   }
-  const loaded = hold(95, 0.65),
-    fresh = hold(95, 0.65, 0);
+  const loaded = hold(85, 0.7),
+    fresh = hold(85, 0.7, 0);
   assert.ok(loaded.slip[0] < 0.16, "the first half second still grips");
   assert.ok(loaded.slip[2] > 0.3, "after about a second the rear has come round");
   assert.ok(fresh.slip[2] < 0.16, "without tyre load the same turn holds");
-  assert.ok(hold(95, 0.5).slip[2] < 0.16, "a gentler line can be held");
+  assert.ok(hold(85, 0.5).slip[2] < 0.16, "a gentler line can be held");
   assert.equal(hold(48, 1, tuning.loadGrip, 0.2).load, 0, "slow corners never load the tyres");
 });
 
@@ -452,15 +454,16 @@ test("gearbox: the automatic runs up through five gears, manual waits to change 
   const flatOut = () => ({ throttle: 1 });
   const auto = drive(flatOut, { steps: 60 * 5 });
   assert.deepEqual([...auto.gears], [1, 2, 3, 4, 5]);
-  const hundred = auto.log.findIndex((p) => p.kmh >= 100) / 60;
-  assert.ok(hundred > 3.6 && hundred < 4.5, `100 km/h after ${hundred.toFixed(2)} s`);
+  const cruise = auto.log.findIndex((p) => p.kmh >= 85) / 60;
+  assert.ok(cruise > 2 && cruise < 2.8, `85 km/h after ${cruise.toFixed(2)} s`);
   // Held in second, the engine stops at second's limit.
   const second = drive(() => ({ throttle: 1, gear: 2 }), { steps: 60 * 4 });
   assert.ok(second.last.gear === 2 && second.last.kmh < GEARBOX.redline[1] + 1);
-  // Changing down from 95 km/h into third waits until third can take it.
+  // Changing down from 95 km/h into third waits until third can take it
+  // (past its limit, up to tuning.overRev).
   const down = drive(() => ({ throttle: 0, gear: 3 }), { kmh: 95, gear: 5, steps: 90 });
   for (const p of down.log)
-    if (p.gear === 3) assert.ok(p.kmh <= GEARBOX.redline[2] * GEARBOX.overRev + 0.5);
+    if (p.gear === 3) assert.ok(p.kmh <= GEARBOX.redline[2] * tuning.overRev + 0.5);
   assert.equal(down.last.gear, 3);
   // Easy mode is always automatic.
   assert.equal(drive(() => ({ throttle: 1, gear: 1 }), { steps: 120, easy: true }).last.gear > 1, true);
@@ -468,6 +471,60 @@ test("gearbox: the automatic runs up through five gears, manual waits to change 
   const bend = (gear) =>
     drive(() => ({ throttle: 0, steer: 1, gear }), { kmh: 95, gear: 5, steps: 30 }).last.angle;
   assert.ok(bend(3) > bend(5) + 0.1, `${bend(3).toFixed(2)} vs ${bend(5).toFixed(2)} rad`);
+});
+
+test("gearbox: a manual change up as the lights flash is clean, and a change down may go past the limit", () => {
+  const s = new Simulation(1, new Set([0]), tracks.foundry, LAPS);
+  const k = s.karts[0];
+  Matter.Body.setAngle(k.body, 0);
+  // Third at 95% of its limit: a change up to fourth has no dip.
+  Matter.Body.setVelocity(k.body, { x: (GEARBOX.redline[2] * 0.95) / 13, y: 0 });
+  k.gear = 3;
+  s.step({ ...idle, throttle: 1, gear: 4 });
+  assert.equal(k.gear, 4);
+  assert.equal(k.shifting, 0);
+  // From 70% it dips as usual, and so does the automatic.
+  Matter.Body.setVelocity(k.body, { x: (GEARBOX.redline[2] * 0.7) / 13, y: 0 });
+  k.gear = 3;
+  s.step({ ...idle, throttle: 1, gear: 4 });
+  assert.ok(k.shifting > 0);
+  // Fifth at 70 km/h into fourth (78): in at once, below tuning.overRev.
+  Matter.Body.setVelocity(k.body, { x: 70 / 13, y: 0 });
+  k.gear = 5;
+  k.shifting = 0;
+  s.step({ ...idle, gear: 4 });
+  assert.equal(k.gear, 4);
+  // Fourth at 75 km/h into third (63): 1.19 of its limit is too far.
+  Matter.Body.setVelocity(k.body, { x: 75 / 13, y: 0 });
+  k.shifting = 0;
+  s.step({ ...idle, gear: 3 });
+  assert.equal(k.gear, 4);
+  s.destroy();
+});
+
+test("revving on the grid: revs climb, fall and bounce off the limiter; the sweet spot at GO gives a boost", () => {
+  const s = new Simulation(2, new Set([0]), tracks.foundry, LAPS);
+  const [k] = s.karts;
+  const start = { ...k.body.position };
+  const rev = (throttle, seconds) => {
+    for (let i = 0; i < seconds * 60; i++) s.grid({ ...idle, throttle });
+  };
+  rev(1, 0.3);
+  assert.ok(k.gridRevs > 0.45 && k.gridRevs < 0.55, `revs ${k.gridRevs}`);
+  rev(0, 0.2);
+  assert.ok(k.gridRevs < 0.35);
+  rev(1, 2);
+  assert.ok(k.gridRevs >= GRID.bounce && k.gridRevs < 1, "held flat out it sits on the limiter");
+  assert.deepEqual(k.body.position, start, "the kart stays on the grid");
+  s.launch();
+  assert.equal(k.boost, 0, "on the limiter at GO: a normal start");
+  rev(0, 2);
+  rev(1, 0.42);
+  assert.ok(k.gridRevs >= GRID.sweet[0] && k.gridRevs <= GRID.sweet[1]);
+  s.launch();
+  assert.equal(k.boost, GRID.boost);
+  assert.equal(k.gridRevs, 0);
+  s.destroy();
 });
 
 test("holding a slide charges a drift boost that fires on release", () => {

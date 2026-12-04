@@ -53,6 +53,35 @@ test("rooms require two ready players and host permission; inputs control distin
   assert.equal(room.sim.humans.size, 2);
   room.destroy();
 });
+test("on the grid the server revs each kart from its throttle, ignores resets and judges the launch", () => {
+  const { room, a, b } = setup();
+  room.message(a, { type: "ready", ready: true });
+  room.message(b, { type: "ready", ready: true });
+  room.message(a, { type: "start" });
+  for (let i = 0; i < START - 60; i++) room.tick();
+  const [ka, kb] = room.sim.karts;
+  const start = { ...ka.body.position };
+  for (let i = 1; i <= 25; i++) {
+    room.message(a, { type: "input", seq: i, throttle: 1, steer: 0, reset: i === 1 });
+    room.tick();
+  }
+  const snap = room.snapshot();
+  assert.ok(snap.karts[ka.id].gridRevs > 0.6, "revving is heard by everyone");
+  assert.equal(snap.karts[ka.id].input.throttle, 1);
+  assert.equal(snap.karts[kb.id].gridRevs, 0);
+  assert.equal(ka.resetCount, 0, "no resets on the grid");
+  assert.deepEqual(ka.body.position, start);
+  // Lift so the revs sit in the sweet spot at GO.
+  for (let i = 26; i <= 60 && room.phase === "countdown"; i++) {
+    const throttle = ka.gridRevs < 0.7 ? 1 : 0;
+    room.message(a, { type: "input", seq: i, throttle, steer: 0 });
+    room.tick();
+  }
+  assert.equal(room.phase, "racing");
+  assert.ok(ka.boost > 0, "a launch in the sweet spot boosts");
+  assert.equal(kb.boost, 0);
+  room.destroy();
+});
 test("server snapshot replay preserves steering momentum through an oversteer recovery", () => {
   const { room, a, b } = setup();
   start(room, a, b);

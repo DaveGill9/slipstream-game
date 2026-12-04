@@ -250,6 +250,11 @@ class Race extends Phaser.Scene {
    * the bridge), one above the bridge deck for karts driving over it. */
   fx: Phaser.GameObjects.Graphics[] = [];
   lastBoost = 0;
+  lastGear = 1;
+  /** Other karts' boost last frame, to hear when one starts. */
+  otherBoost: number[] = [];
+  /** Online, on the grid: the throttle last sent to the server, and when. */
+  gridSent = { throttle: -1, at: 0 };
   lastDriftLevel = 0;
   records: { lap: number | null; race: number | null } = {
     lap: null,
@@ -1402,6 +1407,9 @@ class Race extends Phaser.Scene {
         "segment",
       ] as const)
         k[key] = remote[key];
+      // On the grid our own revs are worked out here, with no lag.
+      if (k.id !== this.playerId || state.phase !== "countdown")
+        k.gridRevs = remote.gridRevs ?? 0;
       k.lapTimes = [...remote.lapTimes];
       k.input = { ...remote.input };
       const member = state.members.find((m) => m.kart === k.id);
@@ -1461,6 +1469,8 @@ class Race extends Phaser.Scene {
       loadGrip: 0.05,
       loadBuild: 0.1,
       loadRelax: 0.5,
+      overRev: 0.05,
+      swing: 0.002,
       driftGrip: 0.005,
       recovery: 0.005,
       bounce: 0.05,
@@ -1716,9 +1726,36 @@ class Race extends Phaser.Scene {
         if (count === "GO!") audio.go();
         else if (count) audio.beep();
       }
+      // Revving on the grid: W revs the engine; the karts stay put.
+      const gridInput = {
+        throttle: this.keys.W.isDown || this.keys.UP.isDown ? 1 : 0,
+        steer: 0,
+        drift: false,
+      };
+      const dt = Math.min(delta, 100) / 1000;
+      if (this.online) {
+        this.sim.grid(
+          gridInput,
+          new Map([[this.playerId, gridInput]]),
+          dt,
+          this.playerId,
+        );
+        // The server revs our kart for everyone else to hear (and to judge
+        // the launch). Sent when it changes, and now and then anyway.
+        if (
+          this.online.connected &&
+          (gridInput.throttle !== this.gridSent.throttle ||
+            this.time.now - this.gridSent.at > 100)
+        ) {
+          this.online.input(gridInput);
+          this.gridSent = { throttle: gridInput.throttle, at: this.time.now };
+        }
+      } else this.sim.grid(gridInput, undefined, dt);
       if (this.countdown <= 0) {
         this.state = "race";
         this.banner = "";
+        // Revs in the sweet spot at GO give a short boost off the line.
+        this.sim.launch();
       }
     } else {
       this.banner = "";
@@ -1840,7 +1877,10 @@ class Race extends Phaser.Scene {
         ? {
             speed: Math.hypot(b.velocity.x, b.velocity.y) * 13,
             gear: player.gear,
-            revs: gearRevs(player.gear, Math.hypot(b.velocity.x, b.velocity.y)),
+            revs:
+              this.state === "countdown"
+                ? player.gridRevs
+                : gearRevs(player.gear, Math.hypot(b.velocity.x, b.velocity.y)),
             shifting: player.shifting > 0,
             throttle: Math.abs(player.input.throttle),
             skid:
@@ -2065,8 +2105,7 @@ class Race extends Phaser.Scene {
       x: cam.scrollX + cam.width / 2,
       y: cam.scrollY + cam.height / 2,
     };
-    audio.traffic(
-      onTrack
+    const heard = onTrack
         ? this.sim.karts.flatMap((k) =>
             k.id === this.playerId || k.finish || k.resetRemaining
               ? []
@@ -2083,13 +2122,24 @@ class Race extends Phaser.Scene {
                       (cam.width / 2),
                     speed: k.body.speed * 13,
                     gear: k.gear,
-                    revs: gearRevs(k.gear, k.body.speed),
+                    revs:
+                      this.state === "countdown"
+                        ? k.gridRevs
+                        : gearRevs(k.gear, k.body.speed),
                     throttle: Math.abs(k.input.throttle),
+                    skid: this.state === "race" ? this.skidIntensity(k) : 0,
                   },
                 ],
           )
-        : [],
-    );
+        : [];
+    audio.traffic(heard);
+    // A whoosh when another kart starts a boost (pad, drift or launch).
+    for (const k of heard) {
+      const boost = this.sim.karts[k.id].boost;
+      if (this.state === "race" && boost > (this.otherBoost[k.id] ?? 0) + 0.05)
+        audio.boostNear(k.distance, k.pan);
+      this.otherBoost[k.id] = boost;
+    }
     let notice = true;
     if (this.state === "race" && player.resetRemaining > 0)
       this.banner = `RESET PENALTY\n${player.resetRemaining.toFixed(1)}s`;
@@ -2147,8 +2197,11 @@ class Race extends Phaser.Scene {
         Math.round(Math.hypot(b.velocity.x, b.velocity.y) * 13),
       ).padStart(3, "0"),
     });
-    const revs = gearRevs(player.gear, Math.hypot(b.velocity.x, b.velocity.y)),
-      manual = (player.input.gear ?? 0) > 0;
+    const revs =
+        this.state === "countdown"
+          ? player.gridRevs
+          : gearRevs(player.gear, Math.hypot(b.velocity.x, b.velocity.y)),
+      manual = this.state === "countdown" ? this.manual : (player.input.gear ?? 0) > 0;
     hud.gearbox(
       player.gear,
       revs,
@@ -2158,9 +2211,13 @@ class Race extends Phaser.Scene {
     const level = driftLevel(player);
     if (this.state === "race") {
       if (player.boost > this.lastBoost + 0.05) audio.boost();
+      // A clean manual change up (as the rev lights flash) has no dip.
+      if (player.gear > this.lastGear && player.shifting === 0)
+        audio.cleanShift();
       if (level > this.lastDriftLevel) audio.charge(level);
     }
     this.lastBoost = player.boost;
+    this.lastGear = player.gear;
     this.lastDriftLevel = level;
     // Speed only; its colour hints at boost (gold), drift charge (blue,
     // then orange) and slipstream (pale gold).
