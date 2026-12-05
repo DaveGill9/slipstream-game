@@ -1,8 +1,14 @@
-// Game audio: background music (a looped CC0 track, see assets/music/CREDITS.md)
-// plus sound effects synthesised with the Web Audio API, so there are no
-// effect files to load.
+// Game audio: background music (a looped CC0 track, see assets/music/CREDITS.md),
+// one crowd recording (CC BY, see assets/sounds/CREDITS.md) and sound effects
+// synthesised with the Web Audio API.
+import { makeApplause } from "./crowd";
+
 const musicUrl = new URL(
   "../assets/music/pixel_sprinter_loop.ogg",
+  import.meta.url,
+).href;
+const cheerUrl = new URL(
+  "../assets/sounds/crowd_cheering.mp3",
   import.meta.url,
 ).href;
 const storageKey = "slipstream-audio";
@@ -41,17 +47,36 @@ export interface Traffic {
 }
 /** Other karts are heard up to this far away, the nearest few at once. */
 const HEARING = { distance: 700, voices: 4 };
-/** Engine note from the kart's gear (1 to 5) and revs (0 at idle, 1 at
- * the gear's limit; see GEARBOX in src/simulation.ts): about 55 Hz at idle
- * to 220 Hz at the limit, a little higher in the higher gears. Revs drop at
- * a change up, so the note falls and climbs again. */
+/**
+ * How the note climbs with revs: `idle` Hz at idle, up `linear * rev +
+ * curve * rev²` octaves (about 260 Hz as the automatic changes up, 300 at
+ * the limit), a little higher in the higher gears. The curve makes the top
+ * of each gear climb fastest: the upper gears only sweep the top fifth or
+ * so of the revs, and with an even climb (until Dec 2026) fourth rose 4
+ * semitones, so the note sounded flat. Now 9.
+ */
+export const ENGINE_NOTE = { idle: 45, linear: 0.8, curve: 2 };
+/** Engine note from the kart's gear (1 to 6) and revs (0 at idle, 1 at
+ * the gear's limit; see GEARBOX in src/simulation.ts). `lift` (revs²)
+ * drives the tone, so it also brightens fastest near the limit. Revs drop
+ * at a change up, so the note falls and climbs again. */
 export const engineNote = (gear: number, revs: number) => {
-  const rev = Math.max(0, Math.min(1.15, revs));
-  return { rev, pitch: 55 * 2 ** (rev * 2) * (1 + (gear - 1) * 0.03) };
+  const rev = Math.max(0, Math.min(1.15, revs)),
+    octaves = ENGINE_NOTE.linear * rev + ENGINE_NOTE.curve * rev * rev;
+  return {
+    rev,
+    lift: rev * rev,
+    pitch: ENGINE_NOTE.idle * 2 ** octaves * (1 + (gear - 1) * 0.03),
+  };
 };
-/** On the rev limiter the engine cuts in and out about 14 times a second. */
-const limiterCut = (rev: number, throttle: number, time: number) =>
-  rev >= 0.985 && throttle > 0 && Math.floor(time * 28) % 2 === 1;
+/**
+ * A change up, as heard: the throttle cuts for `cut` seconds (`clean`
+ * for a clean manual change), the volume falls to `dip` and the note
+ * drops to `fall` of the new gear's note, then pulls back up as the
+ * throttle comes in again. Your own kart adds an exhaust blat and a click
+ * from the gearbox (`GameAudio.shiftUp`).
+ */
+export const SHIFT_SOUND = { cut: 0.11, clean: 0.06, dip: 0.25, fall: 0.86 };
 /** Soft clipping for the engine's grit. */
 let gritCurve: Float32Array<ArrayBuffer> | undefined;
 const grit = () => {
@@ -64,29 +89,32 @@ const grit = () => {
   return gritCurve;
 };
 /**
- * One kart's engine (and, for other karts, its tyre squeal). Two saws a
- * little out of tune and a square an octave down, plus a breath of noise,
- * are driven into soft clipping for grit, through a gentle low-pass that
- * opens with the revs, and pulsed at the firing rate (half the note), so
- * it putters at idle and rasps when revved.
+ * One kart's engine (and, for other karts, its tyre squeal): a steady hum.
+ * A saw for the note, a quieter saw an exact octave up and a sine under
+ * them, plus a breath of noise, gently clipped for a little grit, through
+ * a low-pass that opens with the revs. Nothing in it beats or pulses: a
+ * firing-rate throb, a square an octave down (heard as single putts at
+ * idle), two saws slightly out of tune (a slow wobble) and a rev limiter
+ * that cut the sound in and out all sounded like chugging, and went.
  */
-class EngineSound {
+export class EngineSound {
   private saw: OscillatorNode;
   private saw2: OscillatorNode;
   private sub: OscillatorNode;
-  private firing: OscillatorNode;
   private drive: GainNode;
   private breath: GainNode;
   private breathFilter: BiquadFilterNode;
   private filter: BiquadFilterNode;
-  private pulse: GainNode;
-  private pulseDepth: GainNode;
+  private level: GainNode;
   private out: GainNode;
   private pan?: StereoPannerNode;
   private skid?: GainNode;
   private skidFilter?: BiquadFilterNode;
   /** The kart it is following (other karts' voices), or -1. */
   kart = -1;
+  /** Gear last heard (0: none yet), and when a change up's cut ends. */
+  private gear = 0;
+  private cutUntil = 0;
   constructor(
     private ctx: AudioContext,
     noise: AudioBuffer,
@@ -109,12 +137,12 @@ class EngineSound {
       this.pan = ctx.createStereoPanner();
       this.out.connect(this.pan).connect(to);
     } else this.out.connect(to);
-    this.pulse = gain(0.7);
-    this.pulse.connect(this.out);
+    this.level = gain(0.7);
+    this.level.connect(this.out);
     this.filter = ctx.createBiquadFilter();
     this.filter.type = "lowpass";
     this.filter.Q.value = 0.7;
-    this.filter.connect(this.pulse);
+    this.filter.connect(this.level);
     const shaper = ctx.createWaveShaper();
     shaper.curve = grit();
     shaper.oversample = "2x";
@@ -124,9 +152,9 @@ class EngineSound {
     this.saw = osc("sawtooth");
     this.saw.connect(this.drive);
     this.saw2 = osc("sawtooth");
-    this.saw2.connect(gain(0.7)).connect(this.drive);
-    this.sub = osc("square");
-    this.sub.connect(gain(0.6)).connect(this.drive);
+    this.saw2.connect(gain(0.3)).connect(this.drive);
+    this.sub = osc("sine");
+    this.sub.connect(gain(0.8)).connect(this.drive);
     const hiss = ctx.createBufferSource();
     hiss.buffer = noise;
     hiss.loop = true;
@@ -136,10 +164,6 @@ class EngineSound {
     this.breathFilter.Q.value = 0.9;
     this.breath = gain(0);
     hiss.connect(this.breathFilter).connect(this.breath).connect(this.drive);
-    // Firing pulses: the volume throbs at half the note.
-    this.firing = osc("triangle");
-    this.pulseDepth = gain(0.3);
-    this.firing.connect(this.pulseDepth).connect(this.pulse.gain);
     if (squeal) {
       this.skidFilter = ctx.createBiquadFilter();
       this.skidFilter.type = "bandpass";
@@ -170,37 +194,49 @@ class EngineSound {
     volume: number,
   ) {
     const t = this.ctx.currentTime;
-    const { rev, pitch: note } = engineNote(gear, revs),
-      cut = limiterCut(rev, throttle, t),
-      pitch = note * detune * (cut ? 0.96 : 1),
+    const { rev, lift, pitch: note } = engineNote(gear, Math.min(revs, 1)),
+      pitch = note * detune,
       on = Math.max(0, throttle);
-    this.saw.frequency.setTargetAtTime(pitch, t, 0.04);
-    this.saw2.frequency.setTargetAtTime(pitch * 1.012, t, 0.04);
-    this.sub.frequency.setTargetAtTime(pitch / 2, t, 0.04);
-    this.firing.frequency.setTargetAtTime(pitch / 2, t, 0.04);
-    // More throttle drives the clipping harder: rougher under load.
-    this.drive.gain.setTargetAtTime(0.7 + 1.1 * on + 0.4 * rev, t, 0.05);
-    this.breathFilter.frequency.setTargetAtTime(600 + 1400 * rev, t, 0.05);
-    this.breath.gain.setTargetAtTime(0.08 + 0.35 * rev * (0.4 + on), t, 0.05);
-    this.pulseDepth.gain.setTargetAtTime(0.35 - 0.15 * rev, t, 0.05);
-    this.filter.frequency.setTargetAtTime(380 + 1500 * rev + 500 * on, t, 0.05);
-    this.out.gain.setTargetAtTime(
-      volume *
-        (0.6 + 0.4 * on + 0.25 * rev) *
-        // A gear change dips the note; the limiter chops it.
-        (shifting ? 0.6 : 1) *
-        (cut ? 0.5 : 1),
-      t,
-      cut ? 0.01 : 0.03,
-    );
+    if (this.gear && gear > this.gear) {
+      // A change up: the throttle cuts and the revs fall.
+      const fall = pitch * SHIFT_SOUND.fall;
+      for (const [o, octave] of [
+        [this.saw, 1],
+        [this.saw2, 2],
+        [this.sub, 1],
+      ] as const) {
+        o.frequency.cancelScheduledValues(t);
+        o.frequency.setTargetAtTime(fall * octave, t, 0.02);
+      }
+      this.out.gain.cancelScheduledValues(t);
+      this.out.gain.setTargetAtTime(volume * SHIFT_SOUND.dip, t, 0.012);
+      this.cutUntil = t + (shifting ? SHIFT_SOUND.cut : SHIFT_SOUND.clean);
+    }
+    this.gear = gear;
     this.pan?.pan.setTargetAtTime(Math.max(-0.9, Math.min(0.9, pan)), t, 0.08);
     if (this.skid && this.skidFilter) {
       this.skidFilter.frequency.setTargetAtTime(1700 + 1400 * skid, t, 0.04);
       this.skid.gain.setTargetAtTime(volume * 2.2 * skid, t, 0.04);
     }
+    // Through the cut, leave the note and volume falling.
+    if (t < this.cutUntil) return;
+    this.saw.frequency.setTargetAtTime(pitch, t, 0.04);
+    this.saw2.frequency.setTargetAtTime(pitch * 2, t, 0.04);
+    this.sub.frequency.setTargetAtTime(pitch, t, 0.04);
+    // More throttle drives the clipping harder: rougher under load.
+    this.drive.gain.setTargetAtTime(0.7 + 1.1 * on + 0.6 * lift, t, 0.05);
+    this.breathFilter.frequency.setTargetAtTime(600 + 1400 * rev, t, 0.05);
+    this.breath.gain.setTargetAtTime(0.08 + 0.35 * rev * (0.4 + on), t, 0.05);
+    this.filter.frequency.setTargetAtTime(380 + 2000 * lift + 500 * on, t, 0.05);
+    this.out.gain.setTargetAtTime(
+      volume * (0.6 + 0.4 * on + 0.1 * rev + 0.2 * lift),
+      t,
+      0.03,
+    );
   }
   silence() {
     const t = this.ctx.currentTime;
+    this.gear = 0;
     this.out.gain.setTargetAtTime(0, t, 0.1);
     this.skid?.gain.setTargetAtTime(0, t, 0.1);
   }
@@ -213,6 +249,11 @@ type ToneOptions = {
   delay?: number;
   slideTo?: number;
 };
+/** The pre-race crowd: the cheering recording and the applause, against
+ * the whistles. The recording swells to a peak 7 s in, so it starts
+ * `cheerFrom` seconds in to peak early in the 6 s flyover. */
+const CROWD_VOLUME = { cheer: 0.3, applause: 0.18 };
+const CROWD_CHEER = { cheerFrom: 3 };
 export class GameAudio {
   settings: AudioSettings = { music: 0.5, sfx: 0.7, muted: false };
   private ctx?: AudioContext;
@@ -230,8 +271,11 @@ export class GameAudio {
   private musicWanted = true;
   private crowdWanted = false;
   private stopCrowd: (() => void) | null = null;
-  private applause?: AudioBuffer;
+  private crowdLoops?: { applause: AudioBuffer };
+  private cheering?: AudioBuffer;
   private voices: EngineSound[] = [];
+  /** Your gear last frame (0: not driving). */
+  private lastGear = 0;
   constructor() {
     try {
       const saved = JSON.parse(localStorage.getItem(storageKey) || "{}");
@@ -295,6 +339,8 @@ export class GameAudio {
     this.musicFade = gain(this.musicWanted ? 1 : 0, this.musicGain);
     this.sfxGain = gain(0, this.master);
     this.apply();
+    // Build the crowd for the flyover now, while the menus are up.
+    setTimeout(() => this.prepareCrowd(), 1500);
     // One noise buffer feeds the engines' breath, the tyre squeal and the
     // wind.
     this.noise = ctx.createBuffer(1, ctx.sampleRate * 2, ctx.sampleRate);
@@ -452,8 +498,11 @@ export class GameAudio {
     const t = ctx.currentTime;
     const kmh = Math.max(0, state?.speed ?? 0),
       ratio = Math.min(1.15, kmh / 100);
-    if (state) this.engine.set(state, ENGINE_VOLUME);
-    else this.engine.silence();
+    if (state) {
+      if (this.lastGear && state.gear > this.lastGear) this.shiftUp(state);
+      this.engine.set(state, ENGINE_VOLUME);
+    } else this.engine.silence();
+    this.lastGear = state?.gear ?? 0;
     const skid = state?.skid ?? 0;
     this.skidFilter.frequency.setTargetAtTime(1700 + 1400 * skid, t, 0.04);
     this.skidGain.gain.setTargetAtTime(
@@ -537,12 +586,69 @@ export class GameAudio {
     this.boost(0.55 * (1 - distance / HEARING.distance) ** 1.4, pan);
   }
   /** A clean manual change up: a crisp click and a little bark. */
+  /** Your change up, on top of the engine's cut: a low exhaust blat as the
+   * throttle shuts and a short click from the gearbox. */
+  private shiftUp({ revs, throttle }: DriveState) {
+    const ctx = this.ctx!,
+      t = ctx.currentTime,
+      loud = 0.5 + 0.5 * Math.min(1, revs) * Math.max(0.3, throttle);
+    const burst = (
+      at: number,
+      length: number,
+      type: BiquadFilterType,
+      frequency: number,
+      level: number,
+    ) => {
+      const noise = ctx.createBufferSource(),
+        filter = ctx.createBiquadFilter(),
+        env = ctx.createGain();
+      noise.buffer = this.noise;
+      filter.type = type;
+      filter.frequency.value = frequency;
+      filter.Q.value = type === "lowpass" ? 1.2 : 2;
+      env.gain.setValueAtTime(0, at);
+      env.gain.linearRampToValueAtTime(level, at + 0.004);
+      env.gain.exponentialRampToValueAtTime(0.0001, at + length);
+      noise.connect(filter).connect(env).connect(this.sfxGain);
+      noise.start(at, Math.random() * (this.noise.duration - 0.3));
+      noise.stop(at + length + 0.02);
+    };
+    // Blat: a rough low thump with a falling body under it.
+    burst(t, 0.13, "lowpass", 420, 0.32 * loud);
+    this.tone(110, 0.1, { type: "sawtooth", volume: 0.07 * loud, slideTo: 60 });
+    // Click of the gear going in, just after the cut.
+    burst(t + 0.05, 0.025, "bandpass", 3200, 0.12);
+  }
   cleanShift() {
     this.tone(1400, 0.035, { type: "square", volume: 0.05 });
     this.tone(180, 0.09, { type: "sawtooth", volume: 0.08, slideTo: 120 });
   }
-  /** A stadium crowd, made up from thousands of claps, a few dozen voices
-   * going "woo" and the odd whistle. Returns a function that fades it out. */
+  /** The crowd's applause (src/crowd.ts), built once. It
+   * takes a moment, so it is done soon after sound is unlocked, in the
+   * menus, rather than as the flyover starts. */
+  private prepareCrowd() {
+    const ctx = this.ctx;
+    if (!ctx || this.crowdLoops) return;
+    const buffer = (ears: Float32Array[]) => {
+      const made = ctx.createBuffer(2, ears[0].length, ctx.sampleRate);
+      ears.forEach((ear, i) => made.getChannelData(i).set(ear));
+      return made;
+    };
+    this.crowdLoops = {
+      applause: buffer(makeApplause(ctx.sampleRate)),
+    };
+    fetch(cheerUrl)
+      .then((response) => {
+        if (!response.ok) throw Error(`HTTP ${response.status}`);
+        return response.arrayBuffer();
+      })
+      .then((data) => ctx.decodeAudioData(data))
+      .then((decoded) => (this.cheering = decoded))
+      .catch((error) => console.warn("Crowd could not be loaded:", error));
+  }
+  /** A stadium crowd: a cheering recording (once), applause (looped, from
+   * src/crowd.ts) and the odd whistle. Returns a function that fades it
+   * out. */
   private cheer() {
     const ctx = this.ctx!,
       t = ctx.currentTime,
@@ -552,67 +658,29 @@ export class GameAudio {
     out.gain.setValueAtTime(0, t);
     out.gain.linearRampToValueAtTime(0.6, t + 0.8);
     out.connect(this.sfxGain);
-    // Applause.
-    this.applause ??= this.makeApplause();
-    const clap = ctx.createBufferSource(),
-      clapBand = ctx.createBiquadFilter(),
-      clapLevel = ctx.createGain();
-    clap.buffer = this.applause;
-    clap.loop = true;
-    clapBand.type = "bandpass";
-    clapBand.frequency.value = 2200;
-    clapBand.Q.value = 0.5;
-    clapLevel.gain.value = 0.6;
-    clap.connect(clapBand).connect(clapLevel).connect(out);
-    clap.start(t);
-    sources.push(clap);
-    // Voices: buzzy notes through the formants of an open "ah", each
-    // swelling, sliding up into a cheer and falling away at its own pace.
-    const formants = [
-      [700, 3, 1],
-      [1150, 4, 0.6],
-      [2600, 5, 0.25],
-    ].map(([frequency, q, level]) => {
-      const band = ctx.createBiquadFilter(),
-        g = ctx.createGain();
-      band.type = "bandpass";
-      band.frequency.value = frequency;
-      band.Q.value = q;
-      g.gain.value = level;
-      band.connect(g).connect(out);
-      return band;
-    });
-    for (let i = 0; i < 22; i++) {
-      const voice = ctx.createOscillator(),
-        g = ctx.createGain(),
-        wobble = ctx.createOscillator(),
-        depth = ctx.createGain(),
-        base = 160 + Math.random() * 280;
-      voice.type = "sawtooth";
-      voice.frequency.setValueAtTime(base, t);
-      g.gain.setValueAtTime(0, t);
-      for (let at = t + Math.random() * 0.6; at < t + length;) {
-        const rise = 0.25 + Math.random() * 0.5,
-          hold = 0.3 + Math.random() * 1.2,
-          fall = 0.4 + Math.random() * 0.9;
-        g.gain.setTargetAtTime(0.012 + Math.random() * 0.02, at, rise / 3);
-        voice.frequency.setTargetAtTime(
-          base * (1.1 + Math.random() * 0.3),
-          at,
-          rise,
-        );
-        g.gain.setTargetAtTime(0.002, at + rise + hold, fall / 3);
-        voice.frequency.setTargetAtTime(base, at + rise + hold, fall);
-        at += rise + hold + fall + Math.random() * 0.5;
-      }
-      wobble.frequency.value = 4 + Math.random() * 3;
-      depth.gain.value = base * 0.02;
-      wobble.connect(depth).connect(voice.frequency);
-      voice.connect(g);
-      for (const band of formants) g.connect(band);
-      voice.start(t);
-      wobble.start(t);
-      sources.push(voice, wobble);
+    this.prepareCrowd();
+    const loops = this.crowdLoops!;
+    for (const [buffer, volume] of [
+      [loops.applause, CROWD_VOLUME.applause],
+    ] as const) {
+      const loop = ctx.createBufferSource(),
+        level = ctx.createGain();
+      loop.buffer = buffer;
+      loop.loop = true;
+      level.gain.value = volume;
+      loop.connect(level).connect(out);
+      // Each crowd starts from a different place in its loop.
+      loop.start(t, Math.random() * buffer.duration);
+      sources.push(loop);
+    }
+    if (this.cheering) {
+      const cheer = ctx.createBufferSource(),
+        level = ctx.createGain();
+      cheer.buffer = this.cheering;
+      level.gain.value = CROWD_VOLUME.cheer;
+      cheer.connect(level).connect(out);
+      cheer.start(t, CROWD_CHEER.cheerFrom);
+      sources.push(cheer);
     }
     // Whistles.
     for (let at = t + 0.7; at < t + length; at += 1 + Math.random() * 2.2) {
@@ -646,26 +714,5 @@ export class GameAudio {
       }
       setTimeout(() => out.disconnect(), 2500);
     };
-  }
-  /** Three seconds of a big crowd clapping: thousands of short bursts. */
-  private makeApplause() {
-    const ctx = this.ctx!,
-      rate = ctx.sampleRate,
-      length = rate * 3,
-      buffer = ctx.createBuffer(2, length, rate);
-    for (let channel = 0; channel < 2; channel++) {
-      const data = buffer.getChannelData(channel);
-      for (let n = 0; n < 3 * 420; n++) {
-        const start = Math.floor(Math.random() * length),
-          level = 0.08 + Math.random() * 0.3,
-          decay = rate * (0.003 + Math.random() * 0.008);
-        for (let j = 0; j < decay * 5; j++)
-          data[(start + j) % length] +=
-            (Math.random() * 2 - 1) * level * Math.exp(-j / decay);
-      }
-      for (let i = 0; i < length; i++)
-        data[i] = Math.max(-1, Math.min(1, data[i]));
-    }
-    return buffer;
   }
 }

@@ -8,6 +8,16 @@
 // One art pixel is one world pixel. Every kart has its own player colour;
 // which body and stripes it wears is a `design` (see DESIGNS).
 import { rect, type Ctx } from "./pixels";
+import {
+  BODIES,
+  BODY_COLOURS,
+  STRIPES,
+  TRIMS,
+  type BodyId,
+  type Car,
+  type StripesId,
+  pale,
+} from "./cars";
 
 /** The car is 26 long and 18 wide (wheels 16 apart, a rear wing a pixel
  * past them); the physics body is 26 × 14 (KART_SIZE in simulation.ts). */
@@ -96,7 +106,7 @@ const body = (
     row.length === 8 ? `.${row}` : row,
   );
 };
-const SHAPES = {
+const SHAPES: Record<BodyId, string[]> = {
   /** Rounded nose, square tail: the usual car. */
   gt: body("round", "sport", "soft"),
   gtWing: body("round", "sport", "wing"),
@@ -106,17 +116,22 @@ const SHAPES = {
   block: body("square", "sport", "square"),
   blockWing: body("square", "sport", "wing"),
 };
+/** Bodies with a rear wing: their last three rows (nose up) are the wing,
+ * painted in the trim colour. */
+const WINGED = new Set<BodyId>(["gtWing", "blockWing"]);
 /** Racing stripes: the columns of the left half they cover, nose to tail
  * (mirrored), and whether the bonnet has a vent. */
-const LIVERIES = {
+const LIVERIES: Record<StripesId, { stripes: number[]; vent: boolean }> = {
   twin: { stripes: [6, 7], vent: false },
   centre: { stripes: [8], vent: false },
   wide: { stripes: [6, 7, 8], vent: false },
   plain: { stripes: [] as number[], vent: true },
 };
-export type Shape = keyof typeof SHAPES;
-export type Livery = keyof typeof LIVERIES;
-export type Design = { shape: Shape; livery: Livery };
+export type Shape = BodyId;
+export type Livery = StripesId;
+/** `trim` is the stripe and wing colour (0xRRGGBB), -1 for a deep shade of
+ * the body colour, or left out for the usual (see stripeColour). */
+export type Design = { shape: Shape; livery: Livery; trim?: number };
 /** Every body and stripe combination a kart can be given. */
 export const DESIGNS: Design[] = (Object.keys(SHAPES) as Shape[]).flatMap(
   (shape) =>
@@ -175,24 +190,44 @@ function mix(colour: number, to: number, share: number) {
   };
   return hex((channel(16) << 16) | (channel(8) << 8) | channel(0));
 }
-/** Cream stripes on most cars; a deep shade of their own colour on the
- * palest (yellow, white), where cream would not show. */
-function stripeColour(colour: number) {
-  const r = (colour >> 16) & 255,
-    g = (colour >> 8) & 255,
-    b = colour & 255;
-  return 0.299 * r + 0.587 * g + 0.114 * b > 195
-    ? mix(colour, 0x25383a, 0.62)
-    : "#f1e8c7";
+/** The trim (stripes and wing): the design's own, or cream on most cars
+ * and a deep shade of their own colour on the palest (yellow, white),
+ * where cream would not show. */
+function stripeColour(colour: number, trim?: number) {
+  if (trim === undefined) trim = pale(colour) ? -1 : 0xf1e8c7;
+  return trim < 0 ? mix(colour, 0x25383a, 0.62) : hex(trim);
 }
+/** The body colour and design of a car picked on the car screen. */
+export function carLook(car: Car) {
+  return {
+    colour: BODY_COLOURS[car.colour].value as number,
+    design: {
+      shape: BODIES[car.body].id,
+      livery: STRIPES[car.stripes].id,
+      trim: TRIMS[car.trim].value,
+    } as Design,
+  };
+}
+/** The trim colour a car shows, as CSS (for the car screen's swatch). */
+export const trimCss = (car: Car) =>
+  stripeColour(BODY_COLOURS[car.colour].value, TRIMS[car.trim].value);
 
 /** The body's pixel letters, nose to +x: one row per pixel across. */
 function bodyMap(design: Design) {
   const { stripes, vent } = LIVERIES[design.livery];
+  const winged = WINGED.has(design.shape);
   // Nose up, both halves, stripes as `s` / `S` (edge) and a vent as `k`.
+  // A wing is trim (`w`, edge `W`, light `x`) with the stripes across it
+  // in the body colour.
   const up = SHAPES[design.shape].map((half, row) => {
+    const wing = winged && row >= CAR.length - 3;
     const left = [...half].map((letter, col) => {
       if (vent && row >= 5 && row <= 6 && col >= 7) return "k";
+      if (wing)
+        return stripes.includes(col)
+          ? letter
+          : ({ b: "w", B: "W", h: "x" } as Record<string, string>)[letter] ??
+              letter;
       if (!stripes.includes(col)) return letter;
       if (letter === "B") return "S";
       return letter === "b" || letter === "h" ? "s" : letter;
@@ -216,13 +251,17 @@ export function paintBody(
   y = 0,
   braking = false,
 ) {
-  const stripe = stripeColour(colour);
+  const stripe = stripeColour(colour, design.trim);
+  const trim = parseInt(stripe.slice(1), 16);
   const palette: Record<string, string> = {
     b: hex(colour),
     B: mix(colour, 0x25383a, 0.35),
     h: mix(colour, 0xfff6de, 0.4),
     s: stripe,
-    S: mix(parseInt(stripe.slice(1), 16), 0x25383a, 0.3),
+    S: mix(trim, 0x25383a, 0.3),
+    w: stripe,
+    W: mix(trim, 0x25383a, 0.35),
+    x: mix(trim, 0xfff6de, 0.4),
     k: GLASS.pane,
     g: GLASS.glint,
     y: LIGHTS.head,

@@ -13,8 +13,15 @@ import {
   GEARS,
 } from "../src/simulation.ts";
 import { tracks, defaultTrack } from "../src/track.ts";
+import { normaliseCar } from "../src/cars.ts";
 const idle = () => ({ throttle: 0, steer: 0, drift: false });
 const round = (value, scale) => Math.round(value * scale) / scale;
+/** Driver names: letters, digits, spaces, _ and -, up to 12. */
+const cleanName = (name) =>
+  String(name || "Racer")
+    .replace(/[^a-zA-Z0-9 _-]/g, "")
+    .trim()
+    .slice(0, 12) || "Racer";
 export class Room {
   constructor(code) {
     this.code = code;
@@ -38,7 +45,8 @@ export class Room {
     // Easy mode: guard rails and slower karts (see EASY).
     this.easy = false;
   }
-  join(name, token, send) {
+  /** `car` is the car picked on the car screen (see src/cars.ts). */
+  join(name, token, send, car) {
     const returning = this.members.find((m) => m.token === token && token);
     if (returning) {
       if (returning.connected)
@@ -65,11 +73,8 @@ export class Room {
     const member = {
       id: randomBytes(8).toString("hex"),
       token: randomBytes(24).toString("hex"),
-      name:
-        String(name || "Racer")
-          .replace(/[^a-zA-Z0-9 _-]/g, "")
-          .trim()
-          .slice(0, 12) || "Racer",
+      name: cleanName(name),
+      car: normaliseCar(car),
       ready: false,
       connected: true,
       send,
@@ -159,6 +164,12 @@ export class Room {
       m.ready = !!data.ready;
       this.broadcast();
       this.nextIfReady();
+    } else if (data.type === "profile") {
+      // Name and car, changed from the lobby.
+      if (this.phase !== "lobby") return;
+      if (data.name !== undefined) m.name = cleanName(data.name);
+      if (data.car !== undefined) m.car = normaliseCar(data.car);
+      this.broadcast();
     } else if (data.type === "track") {
       if (m.id !== this.hostId)
         throw Error("Only the room host picks the track.");
@@ -369,9 +380,10 @@ export class Room {
       champion: this.champion,
       easy: this.easy,
       members: this.members.map(
-        ({ id, name, kart, ready, connected, dnf, seq, points }) => ({
+        ({ id, name, car, kart, ready, connected, dnf, seq, points }) => ({
           id,
           name,
+          car,
           kart,
           ready,
           connected,

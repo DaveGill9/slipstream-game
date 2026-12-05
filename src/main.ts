@@ -2,13 +2,39 @@ import Phaser from "phaser";
 import Matter from "matter-js";
 import {
   OnlineClient,
-  RoomPanel,
+  invitedRoom,
   type RoomState,
   type RaceResults,
+  defaultServer,
 } from "./network";
 import { podiumContent, championContent } from "./podium";
 import { GameAudio } from "./audio";
-import { Menu } from "./menu";
+import { Menu, selector } from "./menu";
+import {
+  BODIES,
+  BODY_COLOURS,
+  STRIPES,
+  autoTrim,
+  sameCar,
+  type Car,
+} from "./cars";
+import {
+  carCss,
+  carScreen,
+  loadCar,
+  loadName,
+  saveCar,
+  type CarScreen,
+} from "./garage";
+import {
+  Carousel,
+  RoomLobby,
+  driverPicks,
+  lapChoices,
+  onOff,
+  trackKind,
+  type DriverSettings,
+} from "./lobby";
 import { Hud } from "./hud";
 import {
   paintTrack,
@@ -24,6 +50,7 @@ import { SKILLS, type Skill } from "./bots";
 import { SmoothPixels, smooth } from "./smoothPixels";
 import {
   assignDesigns,
+  carLook,
   CAR,
   KART_POINTS,
   KART_TEXTURE,
@@ -39,6 +66,7 @@ import {
 const defaultHandling = { ...tuning };
 const audio = new GameAudio();
 const menu = new Menu();
+menu.tick = () => audio.click();
 const hud = new Hud();
 // Phaser listens for keys on the whole window and blocks the browser's
 // default for driving keys (WASD, arrows, Space...), even while the game is
@@ -56,13 +84,20 @@ for (const type of ["keydown", "keyup"] as const)
   });
 // Every HTML menu and lobby button gets the same click sound.
 document.addEventListener("click", (event) => {
-  if ((event.target as Element).closest?.(".room-board button")) audio.click();
+  // (Selector and carousel arrows tick through Menu.tick instead.)
+  if (
+    (event.target as Element).closest?.(
+      ".room-board button:not(.pick-arrow):not(.carousel-arrow)",
+    )
+  )
+    audio.click();
 });
 import { readRecords, improveRecord, recordKey, formatTime } from "./records";
 import {
   Simulation,
   tuning,
   LAPS,
+  MAX_LAPS,
   MAX_KARTS,
   INTRO,
   COUNTDOWN,
@@ -85,6 +120,8 @@ const optionsKey = "slipstream-options";
 interface Options {
   /** Computer karts in a solo race (0 to MAX_KARTS - 1). */
   bots: number;
+  /** Laps in a solo race (1 to MAX_LAPS). */
+  laps: number;
   /** Solo easy mode: guard rails, 70 km/h and a longer countdown. */
   easy: boolean;
   /** How hard the computer karts try in a solo race. */
@@ -99,6 +136,7 @@ interface Options {
 const loadOptions = (): Options => {
   const options: Options = {
     bots: SOLO_KARTS - 1,
+    laps: LAPS,
     easy: false,
     skill: "normal",
     kartUp: null,
@@ -108,6 +146,8 @@ const loadOptions = (): Options => {
     const data = JSON.parse(localStorage.getItem(optionsKey) || "{}");
     if (Number.isInteger(data?.bots))
       options.bots = Math.max(0, Math.min(MAX_KARTS - 1, data.bots));
+    if (Number.isInteger(data?.laps))
+      options.laps = Math.max(1, Math.min(MAX_LAPS, data.laps));
     if (typeof data?.easy === "boolean") options.easy = data.easy;
     if (SKILLS.includes(data?.skill)) options.skill = data.skill;
     if (typeof data?.kartUp === "boolean") options.kartUp = data.kartUp;
@@ -117,10 +157,6 @@ const loadOptions = (): Options => {
   }
   return options;
 };
-const colors = [
-  0xffd35a, 0x70bfff, 0xe97262, 0x91c876, 0xb38cde, 0xe7eee2, 0xec91b4,
-  0x64d7c4, 0xf08a3c, 0x4b63d6,
-];
 /** The car's movement on screen (drawing only, physics unchanged): front
  * wheels steer up to `lock` rad; the body slides up to `roll` px to the
  * outside of a turn and `pitch` px back when pulling away or forward when
@@ -204,7 +240,6 @@ type Speck = {
 };
 /** Where a kart's shadow falls, in world px from the kart. */
 const KART_SHADOW = { x: 2, y: 3 };
-const cssColors = colors.map((c) => `#${c.toString(16).padStart(6, "0")}`);
 const noResults: RaceResults = {
   rows: [],
   fastestLap: null,
@@ -216,18 +251,6 @@ const noResults: RaceResults = {
 // announced (online positions can flicker for a frame), and how long a
 // callout or position arrow stays up.
 const CALLOUT = { settle: 0.6, show: 3, arrow: 2.5 };
-const names = [
-  "YOU",
-  "BLUE",
-  "EMBER",
-  "MOSS",
-  "VIOLET",
-  "GHOST",
-  "ROSE",
-  "MINT",
-  "TANGO",
-  "COBALT",
-];
 // Online smoothing: how many unacknowledged local steps to replay on each
 // server snapshot (20 steps covers ~330 ms of round-trip time), and how
 // quickly a correction is blended away.
@@ -275,8 +298,16 @@ const pixelScale = () => Math.max(0.5, innerHeight / VIEW_HEIGHT);
  * Drawing small and stretching the canvas instead made a turned camera
  * step every edge (see src/smoothPixels.ts). */
 const viewZoom = () => pixelScale() * devicePixelRatio;
-// HTML menus grow with the window too, so they are not tiny on 4K screens.
-const menuScale = () => Math.min(2.5, Math.max(1, innerHeight / 1100));
+// HTML menus grow with the window too, in whole screen pixels so the pixel
+// font and borders stay sharp: one menu pixel (--p) is this many device
+// pixels, as big as lets a wide board (about 560 × 400) fit the window.
+const menuPixel = () =>
+  Math.max(
+    1,
+    Math.floor(
+      Math.min(innerHeight / 400, innerWidth / 560) * devicePixelRatio,
+    ),
+  );
 type TyreSmoke = {
   x: number;
   y: number;
@@ -297,7 +328,7 @@ class Race extends Phaser.Scene {
   wheels: Phaser.GameObjects.Image[][] = [];
   /** How each kart looks this frame, eased so it never snaps: front wheel
    * lock, body roll and pitch (-1 to 1), tread roll and last speed. */
-  look: KartLook[] = colors.map(() => ({ ...STILL }));
+  look: KartLook[] = Array.from({ length: MAX_KARTS }, () => ({ ...STILL }));
   marks!: Phaser.GameObjects.RenderTexture;
   bridgeMarks?: Phaser.GameObjects.RenderTexture;
   lastSkidTime = -1;
@@ -316,7 +347,10 @@ class Race extends Phaser.Scene {
   state: "garage" | "countdown" | "race" | "pause" | "results" | "lobby" =
     "garage";
   online?: OnlineClient;
-  roomPanel?: RoomPanel;
+  /** The online room's lobby screen (see src/lobby.ts). */
+  roomLobby?: RoomLobby;
+  /** The car screen before joining a room: where join errors show. */
+  joining?: CarScreen;
   roomState?: RoomState;
   playerId = 0;
   networkRaceId = -1;
@@ -378,7 +412,16 @@ class Race extends Phaser.Scene {
   lapNotice = "";
   lapNoticeUntil = 0;
   // Which HTML menu is showing; Enter and M only act on the main one.
-  menuScreen: "" | "main" | "settings" | "pause" | "podium" = "";
+  menuScreen:
+    | ""
+    | "home"
+    | "car"
+    | "tracks"
+    | "online"
+    | "lobby"
+    | "settings"
+    | "pause"
+    | "podium" = "";
   heardLaps = 0;
   lastCount = "";
   wasCounting = false;
@@ -435,17 +478,17 @@ class Race extends Phaser.Scene {
     this.makeKarts();
     // The garage opens on the chosen circuit, without easy mode's rails.
     this.setTrack(this.soloTrack, true, false);
-    this.sprites = colors.map((_, id) =>
+    this.sprites = Array.from({ length: MAX_KARTS }, (_, id) =>
       this.add
         .image(0, 0, `kart-body-${id}`)
         .setDepth(5)
         .setVisible(id < this.sim.karts.length),
     );
     for (const sprite of this.sprites) this.sharpen(sprite);
-    this.shadows = colors.map((_, id) =>
+    this.shadows = Array.from({ length: MAX_KARTS }, (_, id) =>
       this.sharpen(this.add.image(0, 0, `kart-shadow-${id}`).setVisible(false)),
     );
-    this.wheels = colors.map(() =>
+    this.wheels = Array.from({ length: MAX_KARTS }, () =>
       WHEEL_CENTRES.map(() =>
         this.sharpen(this.add.image(0, 0, "kart-wheel-0").setVisible(false)),
       ),
@@ -467,12 +510,12 @@ class Race extends Phaser.Scene {
     });
     this.scale.on("resize", () => this.layout());
     this.layout();
-    this.garage();
-    if (
-      new URLSearchParams(location.search).has("room") ||
-      new URLSearchParams(location.search).has("server")
-    )
-      this.openOnline();
+    // An invite goes straight to the car screen, then into the room.
+    const invited = invitedRoom();
+    if (invited) this.onlineCar(invited);
+    else if (new URLSearchParams(location.search).has("server"))
+      this.multiplayer();
+    else this.home();
     this.game.events.on("blur", () => {
       if (this.state === "race" || this.state === "countdown") this.pause();
     });
@@ -548,7 +591,7 @@ class Race extends Phaser.Scene {
       this.soloKarts,
       new Set([0]),
       this.track,
-      LAPS,
+      this.options.laps,
       false,
       this.easy,
     );
@@ -863,16 +906,20 @@ class Race extends Phaser.Scene {
       deck.refresh();
     }
   }
-  /** Which `seed` the karts were last dressed from (see dressKarts). */
-  kartSeed = "";
-  /** The racing cars (src/kartArt.ts): one texture per kart in its player
-   * colour, and its shadow. */
+  /** The car each kart slot wears (see dressKarts), and its CSS colour. */
+  cars: Car[] = [];
+  kartColours: string[] = [];
+  /** The player's own car, from the car screen. */
+  car: Car = loadCar();
+  /** Shuffles the computer karts' cars: new for every solo race. */
+  botSeed = String(Math.random());
+  /** The racing cars (src/kartArt.ts): one texture per kart slot, painted
+   * with that slot's car, and its shadow. */
   makeKarts() {
     const { width, height } = KART_TEXTURE;
-    colors.forEach((_, i) => {
+    for (let i = 0; i < MAX_KARTS; i++)
       for (const key of ["kart", "kart-body", "kart-body-lit", "kart-shadow"])
         this.textures.createCanvas(`${key}-${i}`, width, height);
-    });
     // The wheels are the same on every car: one texture per tread frame.
     for (let frame = 0; frame < TREAD_FRAMES; frame++) {
       const { w, h } = WHEELS[0];
@@ -884,30 +931,57 @@ class Race extends Phaser.Scene {
       paintWheel(tex.context, w, h, frame, 1, 1);
       tex.refresh();
     }
-    this.dressKarts(String(Math.random()));
+    this.dressKarts(this.soloCars());
   }
-  /** Gives every kart a car design, shuffled from `seed`: random in solo,
-   * the room code online so everyone in a room sees the same cars. Colours
-   * stay with the kart. (Players will pick their own car later.) The race
-   * draws each car as a body (`kart-body-<i>`, or `kart-body-lit-<i>` while
-   * braking) over four wheels; `kart-<i>` is the whole car, for icons. */
-  dressKarts(seed: string) {
-    if (seed === this.kartSeed) return;
-    this.kartSeed = seed;
-    const designs = assignDesigns(seed, colors.length);
-    colors.forEach((colour, i) => {
+  /** Solo cars: the player's in slot 0, then computer karts in the colours
+   * the player did not pick (they are named after them), each with a body
+   * and stripes dealt from `botSeed` so a field gets a spread. */
+  soloCars(): Car[] {
+    const designs = assignDesigns(this.botSeed, MAX_KARTS);
+    const free = BODY_COLOURS.map((_, i) => i).filter(
+      (i) => i !== this.car.colour,
+    );
+    return [
+      this.car,
+      ...Array.from({ length: MAX_KARTS - 1 }, (_, i) => {
+        const colour = free[i % free.length];
+        return {
+          colour,
+          trim: autoTrim(colour),
+          body: BODIES.findIndex((b) => b.id === designs[i].shape),
+          stripes: STRIPES.findIndex((s) => s.id === designs[i].livery),
+        };
+      }),
+    ];
+  }
+  /** Online: each racer's own car in their kart slot; empty slots (the
+   * lobby background has more karts than a small room) get computer cars. */
+  roomCars(state: RoomState): Car[] {
+    const cars = this.soloCars().slice(1);
+    for (const m of state.members) if (m.kart < MAX_KARTS) cars[m.kart] = m.car;
+    return cars;
+  }
+  /** Paints every kart slot whose car changed. The race draws each car as
+   * a body (`kart-body-<i>`, or `kart-body-lit-<i>` while braking) over
+   * four wheels; `kart-<i>` is the whole car, for icons. */
+  dressKarts(cars: Car[]) {
+    cars.forEach((car, i) => {
+      if (this.cars[i] && sameCar(this.cars[i], car)) return;
+      this.cars[i] = { ...car };
+      this.kartColours[i] = carCss(car);
+      const { colour, design } = carLook(car);
       const paint = (key: string, draw: (c: CanvasRenderingContext2D) => void) => {
         const tex = this.textures.get(key) as Phaser.Textures.CanvasTexture;
         tex.context.clearRect(0, 0, tex.width, tex.height);
         draw(tex.context);
         tex.refresh();
       };
-      paint(`kart-${i}`, (c) => paintKart(c, colour, designs[i]));
-      paint(`kart-body-${i}`, (c) => paintBody(c, colour, designs[i], 1, 1));
+      paint(`kart-${i}`, (c) => paintKart(c, colour, design));
+      paint(`kart-body-${i}`, (c) => paintBody(c, colour, design, 1, 1));
       paint(`kart-body-lit-${i}`, (c) =>
-        paintBody(c, colour, designs[i], 1, 1, true),
+        paintBody(c, colour, design, 1, 1, true),
       );
-      paint(`kart-shadow-${i}`, (c) => paintKartShadow(c, designs[i]));
+      paint(`kart-shadow-${i}`, (c) => paintKartShadow(c, design));
     });
   }
   /** Pixel art drawn through SmoothPixels: sharp at any zoom or angle. */
@@ -928,77 +1002,287 @@ class Race extends Phaser.Scene {
     this.baseZoom = viewZoom();
     if (!this.flying) this.cameras.main.setZoom(this.baseZoom);
   }
-  openMenu(title: string, subtitle: string, screen: Race["menuScreen"]) {
+  openMenu(
+    title: string,
+    subtitle: string,
+    screen: Race["menuScreen"],
+    wide = false,
+  ) {
     this.menuScreen = screen;
-    return menu.open(title, subtitle);
+    menu.open(title, subtitle, { wide });
+    menu.board.dataset.screen = screen;
+    return menu;
   }
   closeMenus() {
     this.menuScreen = "";
     menu.close();
   }
-  garage() {
+  /** The menus before a race: the background tours the circuits with the
+   * player's own car among the computer karts. */
+  menus(screen: Race["menuScreen"]) {
     this.state = "garage";
-    const { bots, easy, skill } = this.options;
-    this.openMenu(
-      "SLIPSTREAM",
-      `${this.soloKarts} KART${this.soloKarts === 1 ? "" : "S"}  /  ${LAPS} LAPS${bots && skill !== "normal" ? `  /  ${skill.toUpperCase()} BOTS` : ""}${easy ? "  /  EASY" : ""}`,
-      "main",
-    )
-      .button("SOLO PRACTICE", () => this.start(), {
+    this.menuScreen = screen;
+    this.dressKarts(this.soloCars());
+  }
+  /** The main page: singleplayer, multiplayer or settings. */
+  home() {
+    this.menus("home");
+    this.openMenu("SLIPSTREAM", "PIXEL KART RACING", "home")
+      .button("SINGLEPLAYER", () => this.soloCar(), {
         primary: true,
         key: "ENTER",
       })
-      .button(
-        "TRACK",
-        () => {
-          // The background keeps touring; the race starts on this circuit.
-          const next =
-            trackIds[
-              (trackIds.indexOf(this.soloTrack.id) + 1) % trackIds.length
-            ];
-          this.soloTrack = tracks[next];
-          try {
-            localStorage.setItem(soloTrackKey, next);
-          } catch {
-            /* The choice still applies for this visit. */
-          }
-          this.garage();
-        },
-        { key: `${this.soloTrack.name}  \u25B8` },
-      )
-      .button(
-        "BOTS",
-        () => {
-          this.options.bots = (bots + 1) % MAX_KARTS;
-          this.saveOptions();
-          this.garage();
-        },
-        { key: `${bots === 0 ? "NONE" : bots}  \u25B8` },
-      )
-      .button(
-        "BOT SKILL",
-        () => {
-          this.options.skill =
-            SKILLS[(SKILLS.indexOf(skill) + 1) % SKILLS.length];
-          this.saveOptions();
-          this.garage();
-        },
-        { key: `${skill.toUpperCase()}  \u25B8` },
-      )
-      .button(
-        "EASY MODE",
-        () => {
-          this.options.easy = !easy;
-          this.saveOptions();
-          this.garage();
-        },
-        { key: `${easy ? "ON" : "OFF"}  \u25B8` },
-      )
-      .button("RACE WITH FRIENDS", () => this.openOnline(), { key: "M" })
-      .button("SETTINGS", () => this.settings(() => this.garage()));
+      .button("MULTIPLAYER", () => this.multiplayer())
+      .button("SETTINGS", () => this.settings(() => this.home()))
+      .note("ARROW KEYS TO MOVE, ENTER TO PICK, ESC TO GO BACK")
+      .focus();
+  }
+  /** Singleplayer step 1: the car. */
+  soloCar() {
+    this.menus("car");
+    carScreen(menu, {
+      title: "YOUR CAR",
+      subtitle: "SINGLEPLAYER  /  STEP 1 OF 2",
+      car: this.car,
+      next: (car) => {
+        this.car = car;
+        this.soloLobby();
+      },
+      nextLabel: "NEXT: TRACK",
+      back: () => this.home(),
+      change: (car) => {
+        this.car = car;
+        this.dressKarts(this.soloCars());
+      },
+    });
+  }
+  /** The best lap on `track` with the current guard rails setting. */
+  trackLine(track: Track) {
+    let best: number | null = null;
+    try {
+      best = readRecords(
+        localStorage,
+        track.id + (this.options.easy ? "-easy" : ""),
+      ).lap;
+    } catch {
+      /* No records without storage. */
+    }
+    return `${trackKind(track)}  /  BEST LAP ${formatTime(best)}`;
+  }
+  /** The player's view and gearbox, for the lobby selectors. The view
+   * follows guard rails until the player picks one. */
+  get driverSettings(): DriverSettings {
+    return {
+      kartUp: () =>
+        this.options.kartUp ??
+        (this.online ? !!this.roomState?.easy : this.options.easy),
+      setKartUp: (on) => this.setKartUp(on),
+      manual: () => this.options.manual,
+      setManual: (on) => this.setManual(on),
+    };
+  }
+  /** Singleplayer step 2: the track carousel and the race settings. */
+  soloLobby() {
+    this.menus("tracks");
+    const tick = () => menu.tick();
+    const { options } = this;
+    const save = () => this.saveOptions();
+    this.openMenu("TRACK SELECT", "SINGLEPLAYER  /  STEP 2 OF 2", "tracks", true);
+    menu.back = () => this.soloCar();
+    const carousel = new Carousel(
+      this.soloTrack.id,
+      (id) => {
+        // The background keeps touring; the race starts on this circuit.
+        this.soloTrack = tracks[id];
+        try {
+          localStorage.setItem(soloTrackKey, id);
+        } catch {
+          /* The choice still applies for this visit. */
+        }
+      },
+      (track) => this.trackLine(track),
+      tick,
+    );
+    const grid = document.createElement("div");
+    grid.className = "pick-grid pick-grid-3";
+    const skill = selector(
+      "BOT SKILL",
+      SKILLS.map((s) => ({ text: s.toUpperCase() })),
+      SKILLS.indexOf(options.skill),
+      (v) => {
+        options.skill = SKILLS[v];
+        save();
+      },
+      { tick },
+    );
+    const driver = driverPicks(this.driverSettings, tick);
+    const laps = selector(
+      "LAPS",
+      lapChoices,
+      options.laps - 1,
+      (v) => {
+        options.laps = v + 1;
+        save();
+      },
+      { wrap: false, tick },
+    );
+    const bots = selector(
+      "BOTS",
+      Array.from({ length: MAX_KARTS }, (_, i) => ({
+        text: i ? String(i) : "NONE",
+      })),
+      options.bots,
+      (v) => {
+        options.bots = v;
+        skill.lock(v === 0);
+        save();
+      },
+      { wrap: false, tick },
+    );
+    const rails = selector(
+      "GUARDRAILS",
+      onOff,
+      Number(options.easy),
+      (v) => {
+        options.easy = v === 1;
+        save();
+        driver.refresh(options.easy);
+        // Guard rails keep their own lap records.
+        carousel.refresh();
+      },
+      { tick },
+    );
+    skill.lock(options.bots === 0);
+    driver.refresh(options.easy);
+    grid.append(
+      laps.root,
+      bots.root,
+      skill.root,
+      rails.root,
+      driver.view.root,
+      driver.gears.root,
+    );
+    menu.add(carousel.root).add(carousel.info).add(grid);
+    const actions = document.createElement("div");
+    actions.className = "menu-actions";
+    menu
+      .add(actions)
+      .into(actions)
+      .button("BACK", () => this.soloCar())
+      .button("START RACE", () => this.start(), {
+        primary: true,
+        key: "ENTER",
+      })
+      .into(menu.board)
+      .focus(carousel.root);
+  }
+  /** Multiplayer: host a new room or join one with its code. */
+  multiplayer(code = "") {
+    this.menus("online");
+    this.openMenu(
+      "MULTIPLAYER",
+      `ONLINE RACES FOR UP TO ${MAX_KARTS} DRIVERS`,
+      "online",
+    );
+    menu.back = () => this.home();
+    menu
+      .heading("HOST A RACE")
+      .button("CREATE ROOM", () => this.onlineCar(""), { primary: true })
+      .note("You get a room code and an invite link for your friends.")
+      .heading("JOIN A RACE");
+    const form = document.createElement("form"),
+      input = document.createElement("input"),
+      join = document.createElement("button"),
+      status = document.createElement("p");
+    form.className = "room-join";
+    form.noValidate = true;
+    input.maxLength = 6;
+    input.placeholder = "ROOM CODE";
+    input.autocomplete = "off";
+    input.spellcheck = false;
+    input.setAttribute("aria-label", "Room code");
+    input.value = code;
+    input.addEventListener(
+      "input",
+      () =>
+        (input.value = input.value.replace(/[^a-z0-9]/gi, "").toUpperCase()),
+    );
+    join.type = "submit";
+    join.className = "room-back";
+    join.textContent = "JOIN";
+    status.className = "room-status";
+    form.append(input, join);
+    form.addEventListener("submit", (event) => {
+      event.preventDefault();
+      if (input.value) this.onlineCar(input.value);
+      else {
+        status.textContent = "Type the room code from your invite.";
+        input.focus();
+      }
+    });
+    menu
+      .add(form)
+      .add(status)
+      .button("BACK", () => this.home())
+      .focus(code ? input : null);
+  }
+  /** Multiplayer step 2: the car and a driver name, then into the room. */
+  onlineCar(code: string) {
+    this.menus("car");
+    this.joining = carScreen(menu, {
+      title: "YOUR CAR",
+      subtitle: code ? `MULTIPLAYER  /  JOINING ROOM ${code}` : "MULTIPLAYER  /  NEW ROOM",
+      car: this.car,
+      name: loadName(),
+      next: (car, name) => {
+        this.car = car;
+        this.connectOnline(name, code);
+      },
+      nextLabel: code ? "JOIN ROOM" : "CREATE ROOM",
+      back: () => {
+        this.dropOnline();
+        this.multiplayer(code);
+      },
+      change: (car) => {
+        this.car = car;
+        this.dressKarts(this.soloCars());
+      },
+    });
+  }
+  /** Changing car (and name) from inside a room: sent when saved. */
+  roomCar() {
+    const online = this.online;
+    if (!online) return;
+    this.menuScreen = "car";
+    carScreen(menu, {
+      title: "YOUR CAR",
+      subtitle: `MULTIPLAYER  /  ROOM ${online.code}`,
+      car: this.car,
+      name: online.name,
+      next: (car, name) => {
+        this.car = car;
+        online.name = name;
+        online.car = car;
+        online.send({ type: "profile", name, car });
+        this.showLobby();
+      },
+      nextLabel: "SAVE",
+      back: () => {
+        saveCar(this.car);
+        this.showLobby();
+      },
+    });
   }
   settings(back: () => void) {
-    this.openMenu("SETTINGS", "AUDIO  /  CONTROLS", "settings")
+    this.openMenu("SETTINGS", "AUDIO  /  DRIVING  /  CONTROLS", "settings", true);
+    const columns = document.createElement("div"),
+      left = document.createElement("div"),
+      right = document.createElement("div");
+    columns.className = "menu-columns";
+    columns.append(left, right);
+    menu
+      .add(columns)
+      .into(left)
       .heading("AUDIO")
       .slider("MUSIC", audio.settings.music, (music) => audio.set({ music }))
       .slider(
@@ -1010,44 +1294,50 @@ class Race extends Phaser.Scene {
       .toggle("MUTE ALL SOUND", audio.settings.muted, (muted) =>
         audio.set({ muted }),
       )
-      .heading("VIEW")
+      .heading("DRIVING")
       .toggle(
-        "KART-UP CAMERA (TURNS WITH YOUR KART)  [V]",
+        "KART-UP CAMERA  [V]",
         this.kartUp,
         (on) => this.setKartUp(on),
         "view",
       )
-      .heading("GEARS")
       .toggle(
-        "MANUAL GEARS (Q DOWN / E UP)  [G]",
+        "MANUAL GEARS  [G]",
         this.options.manual,
         (on) => this.setManual(on),
         "gears",
       )
+      .note(
+        "Yellow arrow pads give a one-second boost. Drift sparks show your charge: blue for a small boost, orange for a big one. Tuck in behind a kart for a slipstream.",
+      )
+      .into(right)
       .heading("CONTROLS")
       .keys([
-        ["W / ↑", "ACCELERATE"],
-        ["S / ↓", "BRAKE / REVERSE"],
-        ["A D / ← →", "STEER"],
-        ["SPACE", "HOLD TO SLIDE, RELEASE TO GRIP"],
-        ["DRIFT BOOST", "SLIDE THROUGH A TURN, LET GO FOR A KICK"],
-        ["R", "RESET TO TRACK (1.5s PENALTY)"],
-        ["Q / E", "GEAR DOWN / UP (MANUAL GEARS)"],
-        ["G", "AUTOMATIC / MANUAL GEARS"],
-        ["V", "SWITCH CAMERA VIEW"],
+        ["W / UP", "ACCELERATE"],
+        ["S / DOWN", "BRAKE / REVERSE"],
+        ["A D", "STEER"],
+        ["SPACE", "HOLD TO SLIDE,"],
+        ["", "LET GO TO BOOST"],
+        ["R", "RESET (+1.5s)"],
+        ["Q / E", "GEAR DOWN / UP"],
+        ["G", "AUTO / MANUAL"],
+        ["V", "CAMERA VIEW"],
         ["ESC", "PIT MENU"],
-        ["F2", "ENGINEERING PANEL (SOLO ONLY)"],
+        ["F2", "ENGINEERING"],
       ])
-      .note(
-        "Drive over the yellow arrow pads for a one-second boost. Sparks show your drift charge: blue for a small boost, orange for a big one. Follow close behind another kart for a slipstream: +20% power.",
-      )
-      .button("BACK", back, { primary: true });
+      .into(menu.board)
+      .button("BACK", back, { primary: true, key: "ESC" })
+      .focus();
+    menu.back = back;
   }
   start() {
     if (this.online) return;
     this.playerId = 0;
     this.closeMenus();
     this.state = "countdown";
+    // A new field of computer cars for every race.
+    this.botSeed = String(Math.random());
+    this.dressKarts(this.soloCars());
     // The menu background may be showing another circuit.
     this.stopAttract();
     this.setTrack(this.soloTrack, false, this.options.easy);
@@ -1076,7 +1366,7 @@ class Race extends Phaser.Scene {
       this.online.input({ throttle: 0, steer: 0, drift: false });
       this.openMenu(
         "PIT MENU",
-        "THE ONLINE RACE CONTINUES WHILE THIS MENU IS OPEN",
+        "THE ONLINE RACE CARRIES ON",
         "pause",
       )
         .button("BACK ON TRACK", () => this.resume(), {
@@ -1084,7 +1374,8 @@ class Race extends Phaser.Scene {
           key: "ESC",
         })
         .button("SETTINGS", settings)
-        .button("LEAVE ROOM", () => this.leaveOnline());
+        .button("LEAVE ROOM", () => this.leaveOnline())
+        .focus();
       return;
     }
     this.openMenu("IN THE PITS", "SESSION PAUSED", "pause")
@@ -1094,7 +1385,9 @@ class Race extends Phaser.Scene {
       })
       .button("RESTART RACE", () => this.start())
       .button("SETTINGS", settings)
-      .button("GARAGE", () => this.garage());
+      .button("TRACK SELECT", () => this.soloLobby())
+      .button("MAIN MENU", () => this.home())
+      .focus();
   }
   resume() {
     this.closeMenus();
@@ -1117,7 +1410,7 @@ class Race extends Phaser.Scene {
         fastestLap,
         rows: this.sim.positions().map((k) => ({
           kart: k.id,
-          name: names[k.id],
+          name: this.driverName(k.id),
           finish: k.finish,
           points: 0,
           total: 0,
@@ -1135,7 +1428,7 @@ class Race extends Phaser.Scene {
         me: this.playerId,
         points: !!this.online,
         unfinished: this.online ? "DNF" : "RACING",
-        colors: cssColors,
+        colors: this.kartColours,
         icon: (kart) => this.textures.getBase64(`kart-${kart}`),
       }),
       true,
@@ -1183,13 +1476,18 @@ class Race extends Phaser.Scene {
         () => this.podiumNext(),
         { primary: true, key: "ENTER" },
       );
-    else
+    else {
+      const actions = document.createElement("div");
+      actions.className = "menu-actions menu-actions-3";
       board
-        .button("RACE AGAIN", () => this.start(), {
-          primary: true,
-          key: "ENTER",
-        })
-        .button("GARAGE", () => this.garage());
+        .add(actions)
+        .into(actions)
+        .button("RACE AGAIN", () => this.start(), { primary: true })
+        .button("TRACK SELECT", () => this.soloLobby())
+        .button("MAIN MENU", () => this.home())
+        .into(menu.board);
+    }
+    menu.focus();
   }
   /** The podium's main button: on to the champion screen after a cup's
    * last race, otherwise back to the lobby. */
@@ -1211,7 +1509,7 @@ class Race extends Phaser.Scene {
       .add(
         championContent(this.podium, {
           me: this.playerId,
-          colors: cssColors,
+          colors: this.kartColours,
           icon: (kart) => this.textures.getBase64(`kart-${kart}`),
         }),
         true,
@@ -1270,7 +1568,9 @@ class Race extends Phaser.Scene {
   driverName(kart: number) {
     return this.online
       ? this.roomState?.members.find((m) => m.kart === kart)?.name || "Racer"
-      : names[kart];
+      : kart === 0
+        ? "YOU"
+        : BODY_COLOURS[this.cars[kart]?.colour ?? 0].name;
   }
   /** Works out the race callouts: final lap, a new leader, a new fastest
    * lap, and the arrow for a place gained or lost. Lead and place changes
@@ -1398,54 +1698,75 @@ class Race extends Phaser.Scene {
     this.closeMenus();
     if (this.roomState?.phase === "lobby") this.receiveRoom(this.roomState);
   }
-  /** Sound settings from the lobby; the room keeps updating underneath. */
+  /** Settings from the lobby; the room keeps updating underneath. */
   lobbySettings() {
-    this.roomPanel?.hide();
-    this.settings(() => {
-      this.closeMenus();
-      this.roomPanel?.show();
-    });
+    this.settings(() => this.showLobby());
   }
-  openOnline() {
+  /** Back to the room lobby from another screen. */
+  showLobby() {
+    if (!this.roomState || !this.roomLobby) return;
+    this.menuScreen = "lobby";
+    this.roomLobby.show(this.roomState);
+  }
+  /** Connects to the game server and creates a room (`code` "") or joins
+   * one. The car screen stays up, showing progress or what went wrong,
+   * until the room's first state arrives. */
+  connectOnline(name: string, code: string) {
+    if (this.online && !this.online.closed && !this.roomState) {
+      if (this.joining) this.joining.status.textContent = "Connecting. One moment…";
+      return;
+    }
+    this.dropOnline();
     Object.assign(tuning, defaultHandling);
     this.debugOn = false;
     this.debug?.remove();
-    this.closeMenus();
     this.state = "lobby";
     this.networkRaceId = -1;
-    this.input.keyboard!.enabled = false;
-    this.online = new OnlineClient(
+    const online = new OnlineClient(
       (state) => this.receiveRoom(state),
       (message) => {
         this.networkMessage = message;
-        if (this.roomPanel) this.roomPanel.status.textContent = message;
+        const status = this.joining?.status ?? this.roomLobby?.status;
+        if (status) status.textContent = message;
       },
     );
-    this.roomPanel = new RoomPanel(this.online, {
+    this.online = online;
+    this.roomLobby = new RoomLobby(menu, online, {
       leave: () => this.leaveOnline(),
       settings: () => this.lobbySettings(),
-      colors: cssColors,
+      changeCar: () => this.roomCar(),
+      driver: this.driverSettings,
     });
-    this.roomPanel.setup();
+    if (this.joining)
+      this.joining.status.textContent = code
+        ? `Joining room ${code}…`
+        : "Creating your room…";
+    try {
+      online.connect(defaultServer(), name, code, this.car);
+    } catch (e) {
+      if (this.joining) this.joining.status.textContent = (e as Error).message;
+    }
   }
-  leaveOnline() {
-    this.dressKarts(String(Math.random()));
+  /** Closes any room connection and forgets the room. */
+  dropOnline() {
     this.online?.close();
     this.online = undefined;
     this.roomState = undefined;
-    this.roomPanel?.destroy();
-    this.roomPanel = undefined;
+    this.roomLobby = undefined;
     this.playerId = 0;
     this.inputLog = [];
     this.clearSmoothing();
     this.input.keyboard!.enabled = true;
     this.networkMessage = "";
-    this.garage();
+  }
+  leaveOnline() {
+    this.dropOnline();
+    this.multiplayer();
   }
   receiveRoom(state: RoomState) {
     if (!this.online) return;
     this.roomState = state;
-    if (this.online.code) this.dressKarts(`room ${this.online.code}`);
+    this.dressKarts(this.roomCars(state));
     const me = state.members.find((m) => m.id === this.online!.id);
     if (!me) return;
     // Still reading the podium: the lobby opens on RETURN TO LOBBY. (Not
@@ -1467,15 +1788,19 @@ class Race extends Phaser.Scene {
     if (state.phase === "lobby") {
       this.state = "lobby";
       this.input.keyboard!.enabled = false;
-      this.roomPanel?.lobby(state);
-      // Keep the sound settings open if they are being changed.
-      if (this.menuScreen !== "settings") {
-        this.closeMenus();
-        this.roomPanel?.show();
-      }
+      // Keep the settings or the car screen open while they are in use
+      // (but not the car screen we joined from).
+      const busy =
+        this.menuScreen === "settings" ||
+        (this.menuScreen === "car" && !this.joining);
+      this.joining = undefined;
+      if (busy) return;
+      if (this.roomLobby?.showing && this.menuScreen === "lobby")
+        this.roomLobby.update(state);
+      else this.showLobby();
       return;
     }
-    this.roomPanel?.hide();
+    this.joining = undefined;
     this.input.keyboard!.enabled = true;
     this.playerId = me.kart;
     if (this.networkRaceId !== state.raceId) {
@@ -1988,16 +2313,9 @@ class Race extends Phaser.Scene {
     audio.music(!racingState);
     audio.crowd(racingState && this.flyoverAt() !== null);
     const pressed = (k: string) => Phaser.Input.Keyboard.JustDown(this.keys[k]);
-    if (
-      pressed("ENTER") &&
-      !this.online &&
-      (this.menuScreen === "main" || this.state === "results")
-    )
-      this.start();
-    if (pressed("ENTER") && this.state === "results" && this.online)
-      this.podiumNext();
-    if (pressed("M") && this.menuScreen === "main") this.openOnline();
-    if (pressed("V")) {
+    // Enter, the arrows and Escape in the menus are handled by src/menu.ts.
+    // V and G work in a race (the lobby has selectors for them).
+    if (pressed("V") && !this.attracting) {
       this.setKartUp(!this.kartUp);
       // Keep an open settings screen in step with the key.
       const box = document.querySelector<HTMLInputElement>(
@@ -2005,7 +2323,7 @@ class Race extends Phaser.Scene {
       );
       if (box) box.checked = this.kartUp;
     }
-    if (pressed("G")) {
+    if (pressed("G") && !this.attracting) {
       this.setManual(!this.options.manual);
       const box = document.querySelector<HTMLInputElement>(
         ".room-board .menu-check input[data-gears]",
@@ -2154,7 +2472,8 @@ class Race extends Phaser.Scene {
         this.recordedLaps = kart.lapTimes.length;
         if (!this.tunedSession) {
           this.records.lap = improveRecord(this.records.lap, last);
-          if (kart.finish)
+          // Race times only compare over the standard distance.
+          if (kart.finish && this.sim.laps === LAPS)
             this.records.race = improveRecord(this.records.race, kart.finish);
           try {
             localStorage.setItem(
@@ -2579,7 +2898,7 @@ class Race extends Phaser.Scene {
       karts: this.sim.karts.map((k) => ({
         x: k.body.position.x,
         y: k.body.position.y,
-        color: cssColors[k.id],
+        color: this.kartColours[k.id],
         me: k.id === this.playerId,
       })),
     });
@@ -2616,7 +2935,10 @@ function resize() {
   );
   // setZoom refreshes the canvas CSS size and pointer scale for the new size.
   game.scale.setZoom(1 / devicePixelRatio);
-  document.documentElement.style.setProperty("--ui-zoom", String(menuScale()));
+  document.documentElement.style.setProperty(
+    "--p",
+    `${menuPixel() / devicePixelRatio}px`,
+  );
 }
 game.canvas.style.outline = "none";
 game.canvas.tabIndex = 0;
