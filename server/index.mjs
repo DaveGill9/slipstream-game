@@ -63,7 +63,12 @@ export function startServer({
                 "Room not found. Check the code or ask for a new invite.",
               );
           } else throw Error("Create or join a room first.");
-          member = room.join(data.name, data.token, (data) => send(ws, data));
+          member = room.join(
+            data.name,
+            data.token,
+            (data) => send(ws, data),
+            data.car,
+          );
         } else if (data.type === "leave") {
           room.disconnect(member, true);
           member = null;

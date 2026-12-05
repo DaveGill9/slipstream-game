@@ -5,6 +5,7 @@ import { WebSocket } from "ws";
 import { Room } from "../server/rooms.mjs";
 import { startServer } from "../server/index.mjs";
 import { INTRO, COUNTDOWN, Simulation, tyreSlip } from "./simulation.ts";
+import { DEFAULT_CAR } from "./cars.ts";
 /** Ticks from the start of a race until the karts can drive. */
 const START = (INTRO + COUNTDOWN) * 60;
 function setup() {
@@ -381,4 +382,28 @@ test("easy mode is the host's choice in the lobby; every race opens with the fly
   assert.equal(room.easy, true);
   assert.equal(typeof room.snapshot().karts[0].railTurn, "number");
   room.destroy();
+});
+test("each racer brings a car; name and car can change in the lobby only", () => {
+  const room = new Room("CARS01");
+  const a = room.join("Dave", null, () => {}, {
+      colour: 3,
+      trim: 4,
+      body: 1,
+      stripes: 2,
+    }),
+    b = room.join("Friend", null, () => {}, { colour: 99, trim: -1, body: "x" });
+  const cars = () => room.snapshot().members.map((m) => m.car);
+  assert.deepEqual(cars()[0], { colour: 3, trim: 4, body: 1, stripes: 2 });
+  // Anything out of range falls back to the default car.
+  assert.deepEqual(cars()[1], DEFAULT_CAR);
+  // Two racers may pick the same colour.
+  room.message(b, { type: "profile", name: "Pal<>!", car: { ...cars()[0] } });
+  assert.equal(room.snapshot().members[1].name, "Pal");
+  assert.deepEqual(cars()[1], cars()[0]);
+  room.message(a, { type: "ready", ready: true });
+  room.message(b, { type: "ready", ready: true });
+  room.message(a, { type: "start" });
+  room.message(a, { type: "profile", name: "Late", car: DEFAULT_CAR });
+  assert.equal(room.snapshot().members[0].name, "Dave");
+  assert.deepEqual(cars()[0], { colour: 3, trim: 4, body: 1, stripes: 2 });
 });

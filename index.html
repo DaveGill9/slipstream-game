@@ -66,138 +66,549 @@
       }
     </style>
     <style>
+      /* Menus, lobby and podium (src/menu.ts, garage.ts, lobby.ts,
+         podium.ts), in the HUD's pixel style. --p is one menu pixel: a
+         whole number of screen pixels (set in src/main.ts), so the pixel
+         font and the borders stay sharp. Every size is a number of them.
+         Panels get notched corners from four one-sided shadows. */
       .room-overlay {
+        --p2: calc(2 * var(--p, 2px));
+        --p3: calc(3 * var(--p, 2px));
+        --p4: calc(4 * var(--p, 2px));
+        --p6: calc(6 * var(--p, 2px));
+        --p8: calc(8 * var(--p, 2px));
+        --p12: calc(12 * var(--p, 2px));
+        --p16: calc(16 * var(--p, 2px));
+        --ink: #172f2b;
+        --well: #193129;
+        --line: #50624e;
+        --edge: #8a9c83;
+        --cream: #c5bea0;
+        --gold: #e3c66a;
+        --title: #f0d278;
+        --text: #edf0da;
+        --muted: #aebb9d;
         position: fixed;
         inset: 0;
         z-index: 10;
         display: grid;
         place-items: center;
         background: #122d2990;
-        font: bold 13px monospace;
-        color: #edf0da;
+        font:
+          var(--p8) / 1 "Press Start 2P",
+          monospace;
+        color: var(--text);
+        -webkit-font-smoothing: none;
+        -moz-osx-font-smoothing: grayscale;
+        user-select: none;
       }
       .room-board {
-        /* --ui-zoom is set from the window size in src/main.ts. */
-        zoom: var(--ui-zoom, 1);
-        width: min(430px, calc(94vw / var(--ui-zoom, 1)));
-        max-height: calc(94vh / var(--ui-zoom, 1));
+        width: min(calc(300 * var(--p)), calc(100vw - var(--p16)));
+        max-height: calc(100vh - var(--p16));
         overflow: auto;
+        scrollbar-width: thin;
+        scrollbar-color: var(--line) transparent;
         background: #263e35;
-        border: 5px solid #c5bea0;
-        border-top: 8px solid #e3c66a;
-        box-shadow: 6px 6px #172f2b;
-        padding: 22px;
+        padding: var(--p12) var(--p12) var(--p12);
+        box-shadow:
+          0 calc(-4 * var(--p)) 0 0 var(--gold),
+          0 var(--p2) 0 0 var(--cream),
+          calc(-2 * var(--p)) 0 0 0 var(--cream),
+          var(--p2) 0 0 0 var(--cream),
+          var(--p6) var(--p6) 0 0 var(--ink);
+      }
+      .room-board.room-wide {
+        width: min(calc(360 * var(--p)), calc(100vw - var(--p16)));
+      }
+      .room-board.menu-wide {
+        width: min(calc(520 * var(--p)), calc(100vw - var(--p16)));
       }
       .room-board h1 {
-        font-size: 24px;
-        color: #f0d278;
-        margin: 0 0 16px;
+        margin: 0 0 var(--p6);
+        font-size: var(--p16);
+        line-height: 1;
+        color: var(--title);
+        text-shadow: var(--p) var(--p) 0 var(--ink);
       }
-      .room-board h2 {
-        letter-spacing: 3px;
+      .room-board[data-screen="home"] {
+        text-align: center;
       }
-      .room-board label {
-        display: block;
-        margin: 12px 0;
+      .room-board[data-screen="home"] h1 {
+        margin-top: var(--p6);
+        font-size: calc(24 * var(--p));
+        text-shadow:
+          var(--p2) var(--p2) 0 var(--ink),
+          0 var(--p2) 0 #b99a3e;
       }
-      /* Track, laps and format, side by side in the lobby. */
-      .room-options {
-        display: grid;
-        grid-template-columns: 1.5fr 1fr 1.1fr;
-        gap: 10px;
+      .room-board .menu-sub {
+        margin: 0 0 var(--p12);
+        color: var(--muted);
+        line-height: var(--p12);
       }
-      .room-board .room-options select {
-        padding: 10px 6px;
+      .room-board h3 {
+        margin: var(--p12) 0 var(--p6);
+        padding-bottom: var(--p4);
+        font-size: var(--p8);
+        color: var(--title);
+        box-shadow: 0 var(--p) 0 var(--line);
       }
-      .room-board input,
-      .room-board select {
-        display: block;
-        width: 100%;
-        padding: 10px;
-        margin-top: 6px;
-        background: #193129;
-        color: #edf0da;
-        border: 1px solid #8a9c83;
-        font: inherit;
+      .room-board p {
+        margin: var(--p6) 0 0;
       }
+      .room-hint {
+        color: var(--muted);
+        line-height: var(--p12);
+      }
+      .room-status {
+        color: var(--title);
+        line-height: var(--p12);
+      }
+      .room-status:empty {
+        display: none;
+      }
+      /* Buttons: gold (the next step) or green, with a pixel bevel. */
       .room-board button {
         display: block;
         width: 100%;
-        margin: 10px 0 0;
-        padding: 11px;
+        margin: var(--p8) 0 0;
+        padding: var(--p6) var(--p8);
         border: 0;
-        background: #e3c66a;
+        border-radius: 0;
+        background: var(--gold);
         color: #233d32;
         font: inherit;
+        line-height: 1;
+        text-align: left;
         cursor: pointer;
+        box-shadow:
+          inset 0 calc(-2 * var(--p)) 0 #b99a3e,
+          inset 0 var(--p) 0 #f6e29a,
+          0 calc(-1 * var(--p)) 0 0 var(--ink),
+          0 var(--p) 0 0 var(--ink),
+          calc(-1 * var(--p)) 0 0 0 var(--ink),
+          var(--p) 0 0 0 var(--ink);
+      }
+      .room-board .room-back {
+        background: #365346;
+        color: var(--text);
+        box-shadow:
+          inset 0 calc(-2 * var(--p)) 0 #29413a,
+          inset 0 var(--p) 0 #46644f,
+          0 calc(-1 * var(--p)) 0 0 var(--ink),
+          0 var(--p) 0 0 var(--ink),
+          calc(-1 * var(--p)) 0 0 0 var(--ink),
+          var(--p) 0 0 0 var(--ink);
+      }
+      .room-board button:hover:not(:disabled) {
+        filter: brightness(1.12);
+      }
+      .room-board button:active:not(:disabled) {
+        transform: translateY(var(--p));
       }
       .room-board button:disabled {
         opacity: 0.4;
         cursor: default;
       }
-      .room-board .room-back {
-        background: #365346;
-        color: #edf0da;
+      .room-board button[hidden] {
+        display: none;
       }
-      .room-board ul {
-        margin: 0 0 14px;
-        padding: 0;
-        list-style: none;
-      }
-      .room-board li {
+      .room-board .menu-button {
         display: flex;
+        justify-content: space-between;
+        gap: var(--p8);
+      }
+      .menu-key {
+        opacity: 0.6;
+      }
+      .room-board :focus-visible {
+        outline: var(--p) solid var(--text);
+        outline-offset: var(--p2);
+      }
+      /* Selectors and the carousel light up gold instead. */
+      .room-board .pick:focus-visible,
+      .room-board .carousel:focus-visible {
+        outline: 0;
+      }
+      .room-board[data-screen="home"] .menu-button {
+        padding: var(--p8);
+      }
+      .menu-actions {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: var(--p8);
+        margin-top: var(--p8);
+      }
+      .menu-actions-3 {
+        grid-template-columns: repeat(3, 1fr);
+      }
+      .menu-actions.menu-actions-1 {
+        grid-template-columns: 1fr;
+      }
+      .room-board .menu-actions button {
+        margin: 0;
+      }
+      .room-board .menu-actions-3 .menu-button {
+        justify-content: center;
+        padding-inline: var(--p4);
+      }
+      .room-board .menu-small {
+        justify-content: center;
+        padding: var(--p4);
+      }
+      /* Text boxes. */
+      .room-board input:not([type]),
+      .room-board input[type="text"] {
+        display: block;
+        width: 100%;
+        margin: var(--p3) 0 0;
+        padding: var(--p4);
+        border: 0;
+        border-radius: 0;
+        background: var(--well);
+        color: var(--text);
+        font: inherit;
+        line-height: 1;
+        user-select: text;
+        box-shadow:
+          0 calc(-1 * var(--p)) 0 0 var(--edge),
+          0 var(--p) 0 0 var(--edge),
+          calc(-1 * var(--p)) 0 0 0 var(--edge),
+          var(--p) 0 0 0 var(--edge);
+      }
+      .room-board input::placeholder {
+        color: #6f816c;
+      }
+      .room-board input:focus-visible {
+        outline: 0;
+        box-shadow:
+          0 calc(-1 * var(--p)) 0 0 var(--gold),
+          0 var(--p) 0 0 var(--gold),
+          calc(-1 * var(--p)) 0 0 0 var(--gold),
+          var(--p) 0 0 0 var(--gold);
+      }
+      /* Selectors: a label, then [< VALUE >], then a pip per choice. */
+      .pick {
+        display: grid;
+        gap: var(--p3);
+        padding: var(--p3) 0;
+        outline: 0;
+      }
+      .pick-label {
+        color: var(--muted);
+      }
+      .pick:focus-visible .pick-label,
+      .pick:focus .pick-label {
+        color: var(--title);
+      }
+      .pick-box {
+        display: grid;
+        grid-template-columns: auto 1fr auto;
         align-items: center;
-        gap: 10px;
-        padding: 5px 0;
-        border-bottom: 1px solid #50624e;
+        height: var(--p16);
+        background: var(--well);
+        touch-action: pan-y;
+        box-shadow:
+          0 calc(-1 * var(--p)) 0 0 var(--edge),
+          0 var(--p) 0 0 var(--edge),
+          calc(-1 * var(--p)) 0 0 0 var(--edge),
+          var(--p) 0 0 0 var(--edge);
       }
-      /* Lobby (src/network.ts). */
-      .room-board li i {
-        width: 10px;
-        height: 10px;
-        flex: none;
+      .pick:focus .pick-box {
+        box-shadow:
+          0 calc(-1 * var(--p)) 0 0 var(--gold),
+          0 var(--p) 0 0 var(--gold),
+          calc(-1 * var(--p)) 0 0 0 var(--gold),
+          var(--p) 0 0 0 var(--gold);
       }
-      .room-name {
-        flex: 1;
+      .room-board .pick-arrow {
+        width: auto;
+        height: 100%;
+        margin: 0;
+        padding: 0 var(--p4);
+        background: none;
+        color: var(--gold);
+        box-shadow: none;
+      }
+      .room-board .pick-arrow:disabled {
+        opacity: 0.25;
+      }
+      .pixel-arrow {
+        display: block;
+        width: var(--p4);
+        height: calc(7 * var(--p));
+        fill: currentColor;
+      }
+      /* Fills the box's height, so clipping long names never trims the
+         tops of the letters. */
+      .pick-value {
+        display: flex;
+        align-self: stretch;
+        align-items: center;
+        justify-content: center;
+        gap: var(--p4);
+        min-width: 0;
         overflow: hidden;
-        text-overflow: ellipsis;
         white-space: nowrap;
       }
-      .room-name small {
-        margin-left: 8px;
-        padding: 1px 5px;
-        border: 1px solid #8a9c83;
-        font-size: 10px;
-        color: #aebb9d;
+      .pick-swatch {
+        flex: none;
+        width: var(--p6);
+        height: var(--p6);
+        box-shadow: 0 0 0 var(--p) var(--ink);
       }
-      .room-chip {
-        font-size: 11px;
-        letter-spacing: 1px;
-        color: #aebb9d;
+      .pick-pips {
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: center;
+        gap: var(--p);
+        min-height: var(--p2);
       }
-      .room-chip[data-mood="READY"] {
-        color: #9fd67f;
+      .pick-pips i {
+        width: var(--p2);
+        height: var(--p2);
+        background: var(--line);
       }
-      .room-chip[data-mood="RECONNECTING"] {
-        color: #f0d278;
+      .pick-pips i.on {
+        background: var(--gold);
+      }
+      .pick[data-locked] .pick-arrow {
+        visibility: hidden;
+      }
+      .pick[data-locked] .pick-value {
+        color: var(--muted);
+      }
+      .pick-grid {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: var(--p2) var(--p12);
+      }
+      .pick-grid-3 {
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        margin-top: var(--p6);
+      }
+      /* The car screen. */
+      .car-layout {
+        display: grid;
+        grid-template-columns: auto 1fr;
+        gap: var(--p16);
+        align-items: start;
+      }
+      .car-preview {
+        display: grid;
+        justify-items: center;
+        gap: var(--p8);
+      }
+      .car-preview canvas {
+        display: block;
+        width: calc(36 * 4 * var(--p));
+        height: calc(42 * 4 * var(--p));
+        image-rendering: pixelated;
+        box-shadow:
+          0 calc(-2 * var(--p)) 0 0 var(--cream),
+          0 var(--p2) 0 0 var(--cream),
+          calc(-2 * var(--p)) 0 0 0 var(--cream),
+          var(--p2) 0 0 0 var(--cream),
+          var(--p4) var(--p4) 0 0 var(--ink);
+      }
+      .car-caption {
+        color: var(--title);
+        text-align: center;
+      }
+      .car-parts {
+        display: grid;
+        gap: var(--p2);
+      }
+      .car-name {
+        display: grid;
+        gap: 0;
+        padding: var(--p3) 0;
+      }
+      .car-icon {
+        flex: none;
+        width: calc(28 * var(--p));
+        height: calc(20 * var(--p));
+        image-rendering: pixelated;
+      }
+      /* Track carousel: cards slide sideways, neighbours peek in. */
+      .carousel {
+        --card: 2;
+        position: relative;
+        height: calc((76 * var(--card) + 12) * var(--p));
+        overflow: hidden;
+        outline: 0;
+        touch-action: pan-y;
+        cursor: grab;
+      }
+      .menu-lobby .carousel {
+        --card: 1.5;
+      }
+      /* In the lobby's narrower column the neighbours tuck in closer. */
+      .menu-lobby .carousel-card[data-slot="-1"] {
+        transform: translateX(-125%) scale(0.6);
+      }
+      .menu-lobby .carousel-card[data-slot="1"] {
+        transform: translateX(25%) scale(0.6);
+      }
+      /* Only the host can turn it, so the others see just the pick. */
+      .carousel[data-locked] .carousel-card:not([data-slot="0"]) {
+        opacity: 0;
+      }
+      .carousel-card {
+        position: absolute;
+        left: 50%;
+        top: var(--p4);
+        width: calc(120 * var(--card) * var(--p));
+        height: calc(76 * var(--card) * var(--p));
+        margin: 0;
+        transition:
+          transform 240ms cubic-bezier(0.2, 0.8, 0.3, 1),
+          opacity 240ms,
+          filter 240ms;
+        box-shadow:
+          0 calc(-2 * var(--p)) 0 0 var(--cream),
+          0 var(--p2) 0 0 var(--cream),
+          calc(-2 * var(--p)) 0 0 0 var(--cream),
+          var(--p2) 0 0 0 var(--cream),
+          var(--p4) var(--p4) 0 0 var(--ink);
+      }
+      .carousel-card canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+        image-rendering: pixelated;
+      }
+      .carousel-card[data-slot="0"] {
+        transform: translateX(-50%);
+        z-index: 2;
+      }
+      .carousel:focus-visible .carousel-card[data-slot="0"] {
+        box-shadow:
+          0 calc(-2 * var(--p)) 0 0 var(--gold),
+          0 var(--p2) 0 0 var(--gold),
+          calc(-2 * var(--p)) 0 0 0 var(--gold),
+          var(--p2) 0 0 0 var(--gold),
+          var(--p4) var(--p4) 0 0 var(--ink);
+      }
+      .carousel-card[data-slot="-1"] {
+        transform: translateX(-150%) scale(0.7);
+        opacity: 0.55;
+        filter: saturate(0.5);
+        cursor: pointer;
+      }
+      .carousel-card[data-slot="1"] {
+        transform: translateX(50%) scale(0.7);
+        opacity: 0.55;
+        filter: saturate(0.5);
+        cursor: pointer;
+      }
+      .carousel-card[data-slot="-2"] {
+        transform: translateX(-250%) scale(0.5);
+        opacity: 0;
+      }
+      .carousel-card[data-slot="2"] {
+        transform: translateX(150%) scale(0.5);
+        opacity: 0;
+      }
+      .carousel-card.carousel-jump {
+        transition: none;
+      }
+      .room-board .carousel-arrow {
+        position: absolute;
+        z-index: 3;
+        top: 50%;
+        left: var(--p4);
+        width: auto;
+        margin: calc(-10 * var(--p)) 0 0;
+        padding: var(--p6) var(--p6);
+      }
+      .room-board .carousel-next {
+        left: auto;
+        right: var(--p4);
+      }
+      .carousel-lock {
+        display: none;
+        position: absolute;
+        z-index: 3;
+        left: 50%;
+        bottom: var(--p2);
+        transform: translateX(-50%);
+        padding: var(--p3) var(--p4);
+        background: var(--ink);
+        color: var(--title);
+      }
+      .carousel[data-locked] {
+        cursor: default;
+      }
+      .carousel[data-locked] .carousel-arrow {
+        display: none;
+      }
+      .carousel[data-locked] .carousel-lock {
+        display: block;
+      }
+      .track-info {
+        display: grid;
+        justify-items: center;
+        gap: var(--p4);
+        margin-top: var(--p4);
+        text-align: center;
+      }
+      .track-info strong {
+        font-size: var(--p16);
+        font-weight: normal;
+        color: var(--title);
+        text-shadow: var(--p) var(--p) 0 var(--ink);
+      }
+      .track-info span:not(.pick-pips) {
+        color: var(--muted);
+      }
+      /* Multiplayer: create / join, and the room lobby. */
+      .room-join {
+        display: grid;
+        grid-template-columns: 1fr auto;
+        gap: var(--p8);
+        align-items: stretch;
+      }
+      .room-board .room-join input {
+        margin: 0;
+        letter-spacing: var(--p);
+        text-transform: uppercase;
+      }
+      .room-board .room-join input::placeholder {
+        letter-spacing: 0;
+      }
+      .room-board .room-join button {
+        width: auto;
+        margin: 0;
+      }
+      .lobby-layout {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: var(--p16);
+        align-items: start;
       }
       .room-code {
         display: flex;
         align-items: center;
         justify-content: space-between;
-        gap: 12px;
-        padding: 10px 12px;
-        background: #193129;
-        border: 1px solid #8a9c83;
+        gap: var(--p8);
+        margin-top: var(--p12);
+        padding: var(--p6) var(--p8);
+        background: var(--well);
+        box-shadow:
+          0 calc(-1 * var(--p)) 0 0 var(--edge),
+          0 var(--p) 0 0 var(--edge),
+          calc(-1 * var(--p)) 0 0 0 var(--edge),
+          var(--p) 0 0 0 var(--edge);
       }
       .room-code .room-hint {
         display: block;
-        letter-spacing: 1px;
+        margin-bottom: var(--p4);
       }
       .room-code strong {
-        font-size: 26px;
-        letter-spacing: 5px;
-        color: #f0d278;
+        font-size: var(--p16);
+        font-weight: normal;
+        letter-spacing: var(--p2);
+        color: var(--title);
         user-select: all;
       }
       .room-board .room-code button {
@@ -205,159 +616,158 @@
         margin: 0;
         white-space: nowrap;
       }
-      .room-join {
-        display: grid;
-        grid-template-columns: 1fr auto;
-        gap: 10px;
-      }
-      .room-board .room-join input {
+      .room-board ul {
         margin: 0;
-        letter-spacing: 3px;
-        text-transform: uppercase;
+        padding: 0;
+        list-style: none;
       }
-      .room-board .room-join input::placeholder {
-        letter-spacing: 1px;
-        color: #7f917c;
+      /* A full room scrolls its list, not the board. */
+      .room-drivers {
+        max-height: calc(24 * 6 * var(--p));
+        overflow-y: auto;
+        scrollbar-width: thin;
       }
-      .room-board .room-join button {
-        width: auto;
-        margin: 0;
-        padding: 11px 16px;
+      .menu-lobby .pick-grid {
+        margin-top: var(--p6);
       }
-      .room-actions {
-        display: grid;
-        grid-template-columns: 1fr 1fr;
-        gap: 10px;
-        margin-top: 14px;
-        padding-top: 4px;
-        border-top: 1px solid #50624e;
+      .menu-lobby .room-code {
+        margin-top: 0;
       }
-      .room-status:empty {
-        display: none;
+      .menu-lobby .track-info strong {
+        font-size: var(--p8);
+        text-shadow: none;
       }
-      .room-board select {
-        cursor: pointer;
-      }
-      .room-track {
-        display: block;
-        margin-top: 6px;
-        color: #f0d278;
-      }
-      .room-status {
-        color: #f0d278;
-        line-height: 1.5;
-      }
-      .room-hint {
-        font-size: 11px;
-        line-height: 1.6;
-        color: #aebb9d;
-      }
-      /* Garage, settings and pit menus (src/menu.ts). */
-      .room-board h1:has(+ .menu-sub) {
-        font-size: 30px;
-        letter-spacing: 2px;
-        margin-bottom: 6px;
-      }
-      .menu-sub {
-        margin: 0 0 18px;
-        font-size: 11px;
-        letter-spacing: 1px;
-        color: #aebb9d;
-      }
-      .room-board .menu-button {
+      .room-drivers li {
         display: flex;
-        justify-content: space-between;
-        gap: 12px;
-        text-align: left;
-        padding: 12px 14px;
+        align-items: center;
+        gap: var(--p6);
+        padding: var(--p2) 0;
+        box-shadow: 0 var(--p) 0 var(--line);
       }
-      .room-board button:hover:not(:disabled) {
-        filter: brightness(1.12);
+      .room-name {
+        flex: 1;
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
       }
-      .room-board button:focus-visible,
-      .room-board input:focus-visible {
-        outline: 2px solid #edf0da;
-        outline-offset: 2px;
+      .room-name small {
+        display: inline-block;
+        margin-left: var(--p4);
+        padding: var(--p2) var(--p2);
+        line-height: 1;
+        font-size: var(--p8);
+        color: var(--muted);
+        box-shadow: inset 0 0 0 var(--p) var(--edge);
       }
-      .menu-key {
-        opacity: 0.65;
+      .room-chip {
+        color: var(--muted);
       }
-      .room-board h3 {
-        margin: 20px 0 10px;
-        padding-bottom: 6px;
-        border-bottom: 1px solid #50624e;
-        font-size: 12px;
-        letter-spacing: 3px;
-        color: #f0d278;
+      .room-chip[data-mood="READY"] {
+        color: #9fd67f;
       }
+      .room-chip[data-mood="AWAY"] {
+        color: var(--title);
+      }
+      .room-points {
+        color: var(--title);
+      }
+      /* Settings. */
       .room-board .menu-row {
         display: grid;
-        grid-template-columns: 76px 1fr 42px;
+        grid-template-columns: calc(64 * var(--p)) 1fr calc(32 * var(--p));
         align-items: center;
-        gap: 12px;
-        margin: 10px 0;
+        gap: var(--p8);
+        margin: var(--p8) 0;
       }
       .menu-value {
         text-align: right;
-        color: #aebb9d;
-      }
-      .room-board input[type="range"],
-      .room-board input[type="checkbox"] {
-        width: auto;
-        margin: 0;
-        padding: 0;
-        border: 0;
-        background: none;
-        accent-color: #e3c66a;
-        cursor: pointer;
+        color: var(--muted);
       }
       .room-board input[type="range"] {
+        appearance: none;
         width: 100%;
+        height: var(--p8);
+        margin: 0;
+        background: none;
+        cursor: pointer;
+      }
+      .room-board input[type="range"]::-webkit-slider-runnable-track {
+        height: var(--p4);
+        background: var(--well);
+        box-shadow: 0 0 0 var(--p) var(--edge);
+      }
+      .room-board input[type="range"]::-moz-range-track {
+        height: var(--p4);
+        background: var(--well);
+        box-shadow: 0 0 0 var(--p) var(--edge);
+      }
+      .room-board input[type="range"]::-webkit-slider-thumb {
+        appearance: none;
+        width: var(--p4);
+        height: var(--p8);
+        margin-top: calc(-2 * var(--p));
+        border: 0;
+        border-radius: 0;
+        background: var(--gold);
+        box-shadow: 0 0 0 var(--p) var(--ink);
+      }
+      .room-board input[type="range"]::-moz-range-thumb {
+        width: var(--p4);
+        height: var(--p8);
+        border: 0;
+        border-radius: 0;
+        background: var(--gold);
+        box-shadow: 0 0 0 var(--p) var(--ink);
       }
       .room-board .menu-check {
         display: flex;
         align-items: center;
-        gap: 10px;
-        margin: 12px 0 0;
+        gap: var(--p6);
+        margin: var(--p8) 0 0;
         cursor: pointer;
       }
       .room-board input[type="checkbox"] {
-        width: 16px;
-        height: 16px;
+        appearance: none;
+        flex: none;
+        width: var(--p8);
+        height: var(--p8);
+        margin: 0;
+        background: var(--well);
+        box-shadow: 0 0 0 var(--p) var(--edge);
+        cursor: pointer;
+      }
+      .room-board input[type="checkbox"]:checked {
+        background: var(--gold);
+        box-shadow:
+          inset 0 0 0 var(--p2) var(--well),
+          0 0 0 var(--p) var(--edge);
       }
       .menu-keys {
         display: grid;
-        grid-template-columns: 96px 1fr;
-        gap: 7px 12px;
-        margin: 0 0 8px;
-        font-size: 12px;
+        grid-template-columns: calc(72 * var(--p)) 1fr;
+        gap: var(--p4) var(--p8);
+        margin: 0;
       }
       .menu-keys dt {
-        color: #f0d278;
+        color: var(--title);
       }
       .menu-keys dd {
         margin: 0;
       }
-      .room-points {
-        font-size: 11px;
-        color: #f0d278;
-      }
-      /* Podium (src/podium.ts). */
-      .room-board.room-wide {
-        width: min(520px, calc(94vw / var(--ui-zoom, 1)));
-      }
+      /* Podium. */
       .podium-steps {
         display: grid;
         grid-template-columns: repeat(3, 1fr);
         align-items: end;
-        gap: 10px;
-        margin-top: 4px;
+        gap: var(--p6);
+        margin-top: var(--p4);
         text-align: center;
       }
       .podium-step img {
         display: block;
-        width: 56px;
-        margin: 6px auto 4px;
+        width: calc(56 * var(--p));
+        margin: var(--p4) auto var(--p4);
         image-rendering: pixelated;
       }
       .podium-name {
@@ -370,69 +780,70 @@
         display: flex;
         flex-direction: column;
         justify-content: center;
-        gap: 2px;
-        height: 54px;
+        gap: var(--p4);
+        height: calc(38 * var(--p));
+        margin-top: var(--p4);
         background: #a8b4ad;
         color: #233d32;
-        font-size: 11px;
+        box-shadow: inset 0 calc(-2 * var(--p)) 0 #8a968f;
       }
       .podium-block b {
-        font-size: 24px;
+        font-size: var(--p16);
+        font-weight: normal;
       }
       .podium-step[data-place="1"] .podium-block {
-        height: 80px;
+        height: calc(48 * var(--p));
         background: #d6b655;
+        box-shadow: inset 0 calc(-2 * var(--p)) 0 #b99a3e;
       }
       .podium-step[data-place="3"] .podium-block {
-        height: 40px;
+        height: calc(32 * var(--p));
         background: #af805a;
+        box-shadow: inset 0 calc(-2 * var(--p)) 0 #8f6747;
       }
       .podium-fastest {
         display: flex;
         align-items: center;
-        gap: 10px;
-        margin: 14px 0 0;
-        padding: 8px 10px;
-        background: #193129;
-        border-left: 4px solid #b38cde;
+        gap: var(--p6);
+        margin: var(--p12) 0 0;
+        padding: var(--p6) var(--p8);
+        background: var(--well);
+        box-shadow: inset var(--p2) 0 0 #b38cde;
       }
       .podium-fastest span:first-child {
-        font-size: 11px;
-        letter-spacing: 1px;
         color: #cdb3ee;
       }
       .podium-fastest strong {
         flex: 1;
         overflow: hidden;
+        font-weight: normal;
         text-overflow: ellipsis;
         white-space: nowrap;
       }
       .podium-fastest em {
         font-style: normal;
-        color: #f0d278;
+        color: var(--title);
       }
       .podium-table {
         width: 100%;
-        margin: 12px 0 6px;
+        margin: var(--p8) 0 var(--p4);
         border-collapse: collapse;
-        font-size: 12px;
       }
       .podium-table th {
-        padding: 0 6px 5px;
-        font-size: 10px;
-        letter-spacing: 1px;
-        color: #aebb9d;
+        padding: 0 var(--p4) var(--p4);
+        font-weight: normal;
+        color: var(--muted);
         text-align: right;
       }
       .podium-table td {
-        padding: 5px 6px;
-        border-top: 1px solid #50624e;
+        padding: var(--p3) var(--p4);
+        border-top: var(--p) solid var(--line);
         text-align: right;
         white-space: nowrap;
       }
       .podium-table td:first-child {
-        width: 22px;
-        color: #aebb9d;
+        width: var(--p16);
+        color: var(--muted);
       }
       .podium-table th:nth-child(2),
       .podium-table .podium-driver {
@@ -441,45 +852,89 @@
       }
       .podium-driver i {
         display: inline-block;
-        width: 9px;
-        height: 9px;
-        margin-right: 8px;
+        width: var(--p6);
+        height: var(--p6);
+        margin-right: var(--p6);
       }
       .podium-driver small {
-        margin-left: 8px;
-        padding: 1px 5px;
-        border: 1px solid #b38cde;
-        font-size: 9px;
+        margin-left: var(--p6);
+        padding: var(--p) var(--p2);
+        font-size: var(--p8);
         color: #cdb3ee;
+        box-shadow: inset 0 0 0 var(--p) #b38cde;
       }
       .champion {
         display: flex;
         flex-direction: column;
         align-items: center;
-        gap: 6px;
-        margin: 6px 0 4px;
-        padding: 18px 12px 16px;
-        background: #193129;
-        border: 1px solid #e3c66a;
+        gap: var(--p8);
+        margin: var(--p4) 0;
+        padding: var(--p12);
+        background: var(--well);
+        box-shadow:
+          0 calc(-1 * var(--p)) 0 0 var(--gold),
+          0 var(--p) 0 0 var(--gold),
+          calc(-1 * var(--p)) 0 0 0 var(--gold),
+          var(--p) 0 0 0 var(--gold);
       }
       .champion img {
-        width: 112px;
+        width: calc(84 * var(--p));
         image-rendering: pixelated;
       }
       .champion strong {
-        font-size: 28px;
-        letter-spacing: 2px;
-        color: #f0d278;
+        font-size: calc(24 * var(--p));
+        font-weight: normal;
+        color: var(--title);
+        text-shadow: var(--p2) var(--p2) 0 var(--ink);
       }
       .champion span {
-        letter-spacing: 2px;
-        color: #aebb9d;
+        color: var(--muted);
       }
       .podium-me td {
-        color: #f0d278;
+        color: var(--title);
       }
       .podium-gain {
         color: #9fd67f;
+      }
+      .podium-next label {
+        display: grid;
+        gap: var(--p3);
+        margin-top: var(--p12);
+      }
+      .room-board select {
+        display: block;
+        width: 100%;
+        padding: var(--p4);
+        border: 0;
+        border-radius: 0;
+        background: var(--well);
+        color: var(--text);
+        font: inherit;
+        box-shadow: 0 0 0 var(--p) var(--edge);
+        cursor: pointer;
+      }
+      .menu-columns {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: var(--p16);
+        align-items: start;
+      }
+      .menu-columns > div > h3:first-child {
+        margin-top: 0;
+      }
+      /* Narrow windows: side-by-side parts stack. */
+      @media (max-aspect-ratio: 1/1) {
+        .car-layout,
+        .lobby-layout,
+        .menu-columns {
+          grid-template-columns: minmax(0, 1fr);
+        }
+        .car-preview {
+          justify-self: center;
+        }
+        .pick-grid-3 {
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+        }
       }
       /* In-race HUD (src/hud.ts). --u is one HUD pixel: a whole number of
          screen pixels, so the pixel font stays sharp. */

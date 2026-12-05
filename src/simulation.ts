@@ -99,15 +99,18 @@ export interface Input {
   gear?: number;
 }
 /**
- * The gearbox: five gears, automatic unless the driver picks manual
+ * The gearbox: six gears, automatic unless the driver picks manual
  * (Q / E). Each gear has a rev limit (`redline`, in km/h); the engine pulls
  * hardest at `peak` of it, a little less near the limit, much less low in
  * the revs (except first, which slips its clutch), and not at all at the
  * limit. Every change takes `shift` seconds with only `shiftDrive` of the
  * pull. The automatic revs each gear out and changes up at `autoUp` of
- * the limit, so the engine is heard working through every gear; fourth is
- * long and fifth only comes in at about 82 km/h, for the last stretch before
- * top speed. It changes down when a lower gear pulls harder. A manual change up while the
+ * the limit, so the engine is heard working through every gear: fifth at
+ * 76 km/h, and sixth (tall, so a boost reaches 100) only at 86, the tail
+ * end of a long straight, so a race is mostly fourth and fifth. It changes
+ * down when a lower gear pulls harder, and back on the throttle kicks down
+ * as soon as the lower gear has room (`kickdown`), so bends are taken a gear
+ * lower instead of in the gear a boost left it in. A manual change up while the
  * rev lights flash (from `perfect` of the limit) is clean: no dip at all.
  * A manual change down goes in even past the limit, up to
  * `tuning.overRev` (the limiter chops the engine until the revs fall).
@@ -116,7 +119,7 @@ export interface Input {
  * the kart in (the automatic never sits that high off the throttle).
  */
 export const GEARBOX = {
-  redline: [26, 44, 64, 87, 105],
+  redline: [34, 50, 64, 80, 90.5, 105],
   peak: 0.85,
   /** How much pull is lost low in the revs (at none, `1 - bog`). */
   bog: 0.5,
@@ -125,6 +128,9 @@ export const GEARBOX = {
   shiftDrive: 0.6,
   autoUp: 0.95,
   autoDown: 0.8,
+  /** On the throttle the automatic changes down once the lower gear would
+   * be at this share of its limit or less (see `gearbox()`). */
+  kickdown: 0.85,
   /** The automatic always changes down below this share of the limit (well
    * under where a change up lands, so it never hunts). */
   lugging: 0.3,
@@ -190,8 +196,9 @@ export const tuning = {
   topSpeed: 9.75,
   // Past that a top end keeps pulling: power holds at `topEnd` of full power
   // and tapers off towards `topEndReach` times `topSpeed`. With the
-  // automatic gearbox a kart reaches 60 km/h in 1.6 s and 80 in 3.2 s,
-  // changes into fifth at 82 (3.6 s), then builds slowly: 85 at 4.5 s, 88 at 5.9 s,
+  // automatic gearbox (second at 32 km/h, third at 48, fourth at 61) a kart
+  // reaches 60 km/h in 1.6 s, changes into fifth at 76 (2.7 s), 80 in
+  // 3.4 s, 85 in 4.4 s, sixth at 86 (4.7 s),
   // flat out near 90 (a boost peaks near 100). Not in easy mode, which stays
   // at 70 km/h.
   topEnd: 0.9,
@@ -789,11 +796,16 @@ export class Simulation {
       else if (k.gear > 1) {
         // Down when a lower gear pulls harder, or once revs are very low (after
         // a crash every gear bogs alike, and a high gear would crawl away).
+        // Kickdown: back on the throttle (out of a bend), it drops a gear
+        // as soon as the lower one has room to rev, so bends are taken a
+        // gear lower and the engine climbs out of them. Never off the
+        // throttle, where high revs would make the rear go light.
         const lower = gearRevs(k.gear - 1, speed);
         if (
-          lower <= GEARBOX.autoDown &&
-          (revs < GEARBOX.lugging ||
-            gearPower(k.gear - 1, lower) > gearPower(k.gear, revs) + 0.02)
+          (k.input.throttle > 0.5 && lower <= GEARBOX.kickdown) ||
+          (lower <= GEARBOX.autoDown &&
+            (revs < GEARBOX.lugging ||
+              gearPower(k.gear - 1, lower) > gearPower(k.gear, revs) + 0.02))
         )
           next--;
       }

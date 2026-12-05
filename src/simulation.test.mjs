@@ -363,7 +363,7 @@ test("fast turns can saturate the tyres, and lifting or countersteering catches 
     const k = s.karts[0];
     Matter.Body.setPosition(k.body, { x: 1120, y: 1290 });
     Matter.Body.setVelocity(k.body, { x: (boost ? 92 : 80) / 13, y: 0 });
-    k.gear = boost ? 5 : 4;
+    k.gear = boost ? 6 : 5;
     k.boost = boost;
     for (let i = 0; i < 22; i++) s.step({ ...idle, throttle: 1, steer });
     const slip = tyreSlip(k.body);
@@ -405,7 +405,7 @@ test("holding a hard turn at speed loads the tyres until the rear steps out; slo
       Matter.Body.setPosition(k.body, start);
       if (i === 1) {
         Matter.Body.setVelocity(k.body, { x: kmh / 13, y: 0 });
-        k.gear = kmh > 85 ? 5 : kmh > 62 ? 4 : 3;
+        k.gear = kmh > 86 ? 6 : kmh > 76 ? 5 : kmh > 62 ? 4 : 3;
       }
       s.step({ ...idle, throttle, steer });
       if (i % 15 === 0) slip.push(tyreSlip(k.body));
@@ -427,7 +427,7 @@ test("holding a hard turn at speed loads the tyres until the rear steps out; slo
   assert.equal(hold(48, 1, tuning.loadGrip, 0.2).load, 0, "slow corners never load the tyres");
 });
 
-test("gearbox: the automatic runs up through five gears, manual waits to change down and engine braking swings the rear", () => {
+test("gearbox: the automatic runs up through six gears, manual waits to change down and engine braking swings the rear", () => {
   // The kart is held in place on a wall-free copy of the track and pointed
   // along x, so only its speed and spin matter.
   function drive(input, { kmh = 0, gear = 1, steps = 60, easy = false } = {}) {
@@ -455,13 +455,19 @@ test("gearbox: the automatic runs up through five gears, manual waits to change 
     return { gears, log, last: log.at(-1) };
   }
   const flatOut = () => ({ throttle: 1 });
-  const auto = drive(flatOut, { steps: 60 * 6 });
-  assert.deepEqual([...auto.gears], [1, 2, 3, 4, 5]);
+  const auto = drive(flatOut, { steps: 60 * 8 });
+  assert.deepEqual([...auto.gears], [1, 2, 3, 4, 5, 6]);
   const cruise = auto.log.findIndex((p) => p.kmh >= 85) / 60;
   assert.ok(cruise > 3.8 && cruise < 4.8, `85 km/h after ${cruise.toFixed(2)} s`);
-  // Fifth only comes in for the last few km/h.
-  const fifth = auto.log.find((p) => p.gear === 5);
-  assert.ok(fifth.kmh > 81 && fifth.kmh < 84, `fifth at ${fifth.kmh.toFixed(1)} km/h`);
+  // Fifth comes in near 76 km/h; sixth only for the last few km/h.
+  const fifth = auto.log.find((p) => p.gear === 5),
+    sixth = auto.log.find((p) => p.gear === 6);
+  assert.ok(fifth.kmh > 74.5 && fifth.kmh < 77, `fifth at ${fifth.kmh.toFixed(1)} km/h`);
+  assert.ok(sixth.kmh > 85 && sixth.kmh < 87, `sixth at ${sixth.kmh.toFixed(1)} km/h`);
+  // Back on the throttle at 66 km/h in fifth (out of a bend), the
+  // automatic kicks down to fourth; coasting, it stays in fifth.
+  assert.equal(drive(flatOut, { kmh: 66, gear: 5, steps: 2 }).last.gear, 4);
+  assert.equal(drive(() => ({ throttle: 0 }), { kmh: 66, gear: 5, steps: 2 }).last.gear, 5);
   // Stopped dead in fourth (after a crash), the automatic drops to first.
   const crashed = drive(flatOut, { kmh: 1, gear: 4, steps: 30 });
   assert.equal(crashed.log[20].gear, 1);
@@ -470,7 +476,7 @@ test("gearbox: the automatic runs up through five gears, manual waits to change 
   assert.ok(second.last.gear === 2 && second.last.kmh < GEARBOX.redline[1] + 1);
   // Changing down from 95 km/h into third waits until third can take it
   // (past its limit, up to tuning.overRev).
-  const down = drive(() => ({ throttle: 0, gear: 3 }), { kmh: 95, gear: 5, steps: 90 });
+  const down = drive(() => ({ throttle: 0, gear: 3 }), { kmh: 95, gear: 6, steps: 90 });
   for (const p of down.log)
     if (p.gear === 3) assert.ok(p.kmh <= GEARBOX.redline[2] * tuning.overRev + 0.5);
   assert.equal(down.last.gear, 3);
@@ -478,8 +484,8 @@ test("gearbox: the automatic runs up through five gears, manual waits to change 
   assert.equal(drive(() => ({ throttle: 1, gear: 1 }), { steps: 120, easy: true }).last.gear > 1, true);
   // Off the throttle into a bend, a low gear swings the kart round further.
   const bend = (gear) =>
-    drive(() => ({ throttle: 0, steer: 1, gear }), { kmh: 95, gear: 5, steps: 30 }).last.angle;
-  assert.ok(bend(3) > bend(5) + 0.1, `${bend(3).toFixed(2)} vs ${bend(5).toFixed(2)} rad`);
+    drive(() => ({ throttle: 0, steer: 1, gear }), { kmh: 95, gear: 6, steps: 30 }).last.angle;
+  assert.ok(bend(3) > bend(6) + 0.1, `${bend(3).toFixed(2)} vs ${bend(6).toFixed(2)} rad`);
 });
 
 test("gearbox: a manual change up as the lights flash is clean, and a change down may go past the limit", () => {
@@ -497,14 +503,14 @@ test("gearbox: a manual change up as the lights flash is clean, and a change dow
   k.gear = 3;
   s.step({ ...idle, throttle: 1, gear: 4 });
   assert.ok(k.shifting > 0);
-  // Fifth at 70 km/h into fourth (87): in at once, below tuning.overRev.
+  // Fifth at 70 km/h into fourth (80): in at once, below tuning.overRev.
   Matter.Body.setVelocity(k.body, { x: 70 / 13, y: 0 });
   k.gear = 5;
   k.shifting = 0;
   s.step({ ...idle, gear: 4 });
   assert.equal(k.gear, 4);
-  // Fourth at 75 km/h into third (64): 1.17 of its limit is too far.
-  Matter.Body.setVelocity(k.body, { x: 75 / 13, y: 0 });
+  // Fourth at 82 km/h into third (64): 1.28 of its limit is too far.
+  Matter.Body.setVelocity(k.body, { x: 82 / 13, y: 0 });
   k.shifting = 0;
   s.step({ ...idle, gear: 3 });
   assert.equal(k.gear, 4);
