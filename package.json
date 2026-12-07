@@ -7,7 +7,7 @@
     "dev": "vite --host 127.0.0.1",
     "build": "tsc --noEmit && vite build && node scripts/build-multiplayer.mjs",
     "test": "node --import tsx --test src/*.test.mjs",
-    "start": "node scripts/start-online.mjs --open",
+    "start": "node scripts/start-online.mjs",
     "check": "npm test && npm run build",
     "multiplayer": "node server-dist/server.mjs"
   },
