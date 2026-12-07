@@ -52,9 +52,13 @@ import {
   assignDesigns,
   carLook,
   CAR,
+  FLAME,
+  FLAME_TEXTURE,
+  flameKey,
   KART_POINTS,
   KART_TEXTURE,
   paintBody,
+  paintFlame,
   paintKart,
   paintKartShadow,
   paintWheel,
@@ -326,6 +330,13 @@ class Race extends Phaser.Scene {
   shadows: Phaser.GameObjects.Image[] = [];
   /** Each kart's four wheels, drawn under its body (WHEEL_CENTRES order). */
   wheels: Phaser.GameObjects.Image[][] = [];
+  /** Each kart's two boost flames, drawn just under the tail. */
+  flames: Phaser.GameObjects.Image[][] = [];
+  /** Each kart's boost last frame and when (sim time) its latest boost
+   * began, for the scorch and rubber it leaves on the road. */
+  boostSeen: number[] = [];
+  boostFrom: number[] = [];
+  scorchDue: boolean[] = [];
   /** How each kart looks this frame, eased so it never snaps: front wheel
    * lock, body roll and pitch (-1 to 1), tread roll and last speed. */
   look: KartLook[] = Array.from({ length: MAX_KARTS }, () => ({ ...STILL }));
@@ -493,6 +504,17 @@ class Race extends Phaser.Scene {
     this.wheels = Array.from({ length: MAX_KARTS }, () =>
       WHEEL_CENTRES.map(() =>
         this.sharpen(this.add.image(0, 0, "kart-wheel-0").setVisible(false)),
+      ),
+    );
+    // Origin at the root's outer edge, which sits a pixel under the tail.
+    this.flames = Array.from({ length: MAX_KARTS }, () =>
+      [-1, 1].map(() =>
+        this.sharpen(
+          this.add
+            .image(0, 0, flameKey(FLAME.max, 0))
+            .setOrigin((FLAME_TEXTURE.width - 1) / FLAME_TEXTURE.width, 0.5)
+            .setVisible(false),
+        ),
       ),
     );
     this.keys = this.input.keyboard!.addKeys(
@@ -933,6 +955,16 @@ class Race extends Phaser.Scene {
       paintWheel(tex.context, w, h, frame, 1, 1);
       tex.refresh();
     }
+    for (let length = FLAME.min; length <= FLAME.max; length++)
+      for (const variant of [0, 1]) {
+        const tex = this.textures.createCanvas(
+          flameKey(length, variant),
+          FLAME_TEXTURE.width,
+          FLAME_TEXTURE.height,
+        )!;
+        paintFlame(tex.context, length, variant);
+        tex.refresh();
+      }
     this.dressKarts(this.soloCars());
   }
   /** Solo cars: the player's in slot 0, then computer karts in the colours
@@ -2034,6 +2066,8 @@ class Race extends Phaser.Scene {
     at: { x: number; y: number; a: number },
     intensity: number,
     smoke: boolean,
+    /** How much of the last step the mark covers. */
+    reach = 0.85,
   ) {
     const upper = this.track.layer[k.segment] === LAYER.over;
     const marks = (upper && this.bridgeMarks) || this.marks;
@@ -2047,7 +2081,7 @@ class Race extends Phaser.Scene {
       const x = at.x + along * fx - side * fy,
         y = at.y + along * fy + side * fx;
       g.lineBetween(
-        Math.round(x - vx * 0.85), Math.round(y - vy * 0.85),
+        Math.round(x - vx * reach), Math.round(y - vy * reach),
         Math.round(x), Math.round(y),
       );
       if (smoke) this.tyreSmoke.push({
@@ -2239,7 +2273,64 @@ class Race extends Phaser.Scene {
     const [r, g, b] = tex.context.getImageData(x, y, 1, 1).data;
     return (r << 16) | (g << 8) | b;
   }
-  /** Boost flames from the exhausts and sparks off the rear tyres. */
+  /** Boost flames out of the two exhausts (pixel sprites under the tail):
+   * they flicker between lengths and variants about 20 times a second and
+   * shorten as the boost runs out. */
+  placeFlames(k: Kart, show: boolean) {
+    const s = this.sprites[k.id];
+    const fx = Math.cos(s.rotation),
+      fy = Math.sin(s.rotation);
+    const fade = Math.min(1, k.boost / 0.25);
+    const tick = Math.floor(this.time.now / 50);
+    this.flames[k.id].forEach((flame, n) => {
+      flame.setVisible(show && k.boost > 0);
+      if (!flame.visible) return;
+      // A cheap hash per kart, side and tick: steady between ticks.
+      const r = Math.abs(Math.sin(tick * 12.9898 + k.id * 78.233 + n * 37.719)) * 1e4 % 1;
+      const length = Phaser.Math.Clamp(
+        Math.round(FLAME.min + (FLAME.max - 2 - FLAME.min) * fade + r * 2.4),
+        FLAME.min,
+        FLAME.max,
+      );
+      const across = (n ? 1 : -1) * FLAME.across,
+        along = KART_POINTS.tail + 1;
+      flame
+        .setTexture(flameKey(length, Math.floor(r * 7) % 2))
+        .setPosition(s.x + fx * along - fy * across, s.y + fy * along + fx * across)
+        .setRotation(s.rotation)
+        .setDepth(s.depth - 0.1)
+        .setAlpha(s.alpha * (0.75 + 0.25 * fade));
+    });
+  }
+  /** Where a boost starts the rear tyres scorch the road: a dark grey
+   * smudge behind each rear wheel, on the skid-mark layer. */
+  drawScorch(k: Kart, at: { x: number; y: number; a: number }) {
+    const upper = this.track.layer[k.segment] === LAYER.over;
+    const marks = (upper && this.bridgeMarks) || this.marks;
+    const fx = Math.cos(at.a),
+      fy = Math.sin(at.a);
+    const g = this.skidBrush;
+    const { along, across } = KART_POINTS.rearWheel;
+    for (const side of [-across, across]) {
+      const point = (back: number) => ({
+        x: Math.round(at.x + (along - back) * fx - side * fy),
+        y: Math.round(at.y + (along - back) * fy + side * fx),
+      });
+      // Darkest where the tyre bit, thinning and fading behind it.
+      const bite = point(-1);
+      for (const [width, back, alpha] of [
+        [4, 4, 0.2],
+        [3, 8, 0.16],
+        [2, 13, 0.12],
+      ]) {
+        const end = point(back);
+        g.lineStyle(width, 0x1f2827, alpha).lineBetween(bite.x, bite.y, end.x, end.y);
+      }
+    }
+    marks.draw(g, -marks.x, -marks.y);
+    g.clear();
+  }
+  /** Sparks off the rear tyres while charging a drift boost. */
   drawKartFx(k: Kart) {
     const g = this.fx[this.track.layer[k.segment] === LAYER.over ? 1 : 0];
     const { x, y, rotation } = this.sprites[k.id];
@@ -2268,29 +2359,6 @@ class Race extends Phaser.Scene {
         2,
         2,
       );
-    }
-    if (k.boost > 0) {
-      // Flames flicker in length and shrink as the boost runs out.
-      const fade = Math.min(1, k.boost / 0.25);
-      for (const side of [-3, 3]) {
-        const length = (7 + Math.random() * 8) * (0.5 + 0.5 * fade);
-        const root = at(tail, side),
-          tip = at(tail - length, side),
-          mid = at(tail - length * 0.55, side);
-        g.lineStyle(4, 0xff6a2b, 0.85).lineBetween(
-          root.x,
-          root.y,
-          tip.x,
-          tip.y,
-        );
-        g.lineStyle(2, 0xffd25e, 1).lineBetween(root.x, root.y, mid.x, mid.y);
-        g.fillStyle(0xfffbe6, 1).fillRect(
-          Math.round(root.x) - 1,
-          Math.round(root.y) - 1,
-          2,
-          2,
-        );
-      }
     }
     if (k.input.drift && k.driftCharge > 0.12) {
       const level = driftLevel(k),
@@ -2635,9 +2703,26 @@ class Race extends Phaser.Scene {
         }
       }
       if (showFx && !k.resetRemaining) this.drawKartFx(k);
-      if (skidSample && !k.finish) {
+      this.placeFlames(k, showFx && !k.resetRemaining);
+      // A new boost (pad, drift or launch) scorches the road where it
+      // starts, then lays rubber that fades over its first 0.7 s.
+      const boostStarts = k.boost > (this.boostSeen[k.id] ?? 0) + 0.05;
+      this.boostSeen[k.id] = k.boost;
+      if (boostStarts) {
+        this.boostFrom[k.id] = this.sim.time;
+        this.scorchDue[k.id] = this.state === "race" || this.state === "countdown";
+      }
+      if (skidSample && !k.finish && !k.resetRemaining) {
+        if (this.scorchDue[k.id] && k.boost > 0) this.drawScorch(k, at);
+        this.scorchDue[k.id] = false;
+        const since = this.sim.time - (this.boostFrom[k.id] ?? -1e9);
+        const rubber =
+          k.boost > 0 && k.body.speed > 0.5
+            ? 0.25 + 0.55 * Math.max(0, 1 - since / 0.7)
+            : 0;
         const skid = this.skidIntensity(k);
-        if (skid > 0) this.drawSkid(k, at, skid, makeSmoke);
+        if (skid >= rubber && skid > 0) this.drawSkid(k, at, skid, makeSmoke);
+        else if (rubber > 0) this.drawSkid(k, at, rubber, false, 1);
       }
     }
     this.drawTyreSmoke(this.state === "pause" ? 0 : Math.min(delta, 100));
@@ -2650,6 +2735,7 @@ class Race extends Phaser.Scene {
         .setAlpha(s.alpha);
       for (const wheel of this.wheels[i])
         wheel.setVisible(s.visible).setDepth(s.depth - 0.05).setAlpha(s.alpha);
+      if (!s.visible) for (const flame of this.flames[i]) flame.setVisible(false);
     });
     if (attracting) {
       // runAttract() has placed the camera; the race HUD stays hidden and

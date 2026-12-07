@@ -368,3 +368,46 @@ export function assignDesigns(seed: string, count: number) {
     livery: liveries[(i + Math.floor(i / shapes.length)) % liveries.length],
   }));
 }
+
+/** Boost flames: short pixel flames out of the two exhausts, pointing back
+ * along -x with the root on the right, so they turn with the car like the
+ * wheels do. One texture per length and flicker variant. */
+export const FLAME = {
+  /** Longest flame in px (a fresh boost); the shortest is `min`. */
+  max: 9,
+  min: 3,
+  /** Exhausts either side of the middle of the tail. */
+  across: 3,
+  colours: { core: "#fff6d8", hot: "#ffd25e", warm: "#ff8a2b", tip: "#e0482a" },
+};
+export const FLAME_TEXTURE = { width: FLAME.max + 2, height: 5 };
+export const flameKey = (length: number, variant: number) =>
+  `kart-flame-${length}-${variant}`;
+
+/** One flame `length` px long: a hot core at the root, yellow, orange, a red
+ * tip; its two edge rows are shorter, one a pixel more than the other
+ * (`variant` picks which), so swapping variants makes it lick. */
+export function paintFlame(c: Ctx, length: number, variant: number) {
+  const { core, hot, warm, tip } = FLAME.colours;
+  const root = FLAME_TEXTURE.width - 2;
+  for (let i = 0; i < length; i++) {
+    const share = i / length;
+    rect(
+      c,
+      i === 0 ? core : share < 0.4 ? hot : share < 0.75 ? warm : tip,
+      root - i,
+      2,
+      1,
+      1,
+    );
+  }
+  const edge = Math.max(1, Math.round(length * 0.55));
+  for (const [row, short] of [
+    [1, variant === 0],
+    [3, variant === 1],
+  ] as const) {
+    const n = Math.max(1, edge - (short ? 1 : 0));
+    for (let i = 0; i < n; i++)
+      rect(c, i === 0 ? hot : i >= 2 && i === n - 1 ? tip : warm, root - i, row, 1, 1);
+  }
+}
