@@ -204,23 +204,14 @@ server.stdout.on("data", (chunk) => {
       await delay(1000);
     }
     if (closing) return;
+    // The plain link opens the main menu: the page's own site is the game
+    // server. A page hosted elsewhere (PUBLIC_GAME_URL) still needs ?server=.
     const url = new URL(publicGame || address + "/");
-    url.searchParams.set(
-      "server",
-      address.replace("https:", "wss:") + "/race",
-    );
+    if (publicGame)
+      url.searchParams.set("server", address.replace("https:", "wss:") + "/race");
     console.log(
-      `\nOPEN THIS LINK TO CREATE YOUR ROOM:\n${url}\n\nChoose RACE WITH FRIENDS, then CREATE A ROOM and COPY INVITE LINK to invite your friends.\nKeep this terminal running and your computer awake during races.\nThe server link changes each time npm start is run. Old invites then stop working.\nCtrl+C stops hosting.\n`,
+      `\nGAME LINK:\n${url}\n\nOpen it, choose MULTIPLAYER, then CREATE ROOM and copy the invite link for your friends.\nKeep this terminal running and your computer awake during races.\nThe link changes each time npm start is run. Old invites then stop working.\nCtrl+C stops hosting.\n`,
     );
-    if (process.argv.includes("--open")) {
-      const browser =
-        process.platform === "win32"
-          ? spawn("cmd", ["/c", "start", "", url.toString()], { stdio: "ignore" })
-          : spawn(process.platform === "darwin" ? "open" : "xdg-open", [url.toString()], { stdio: "ignore" });
-      browser.on("error", () =>
-        console.error("Could not open your browser. Open the link above manually."),
-      );
-    }
   }
   let foundAddress = false,
     output = "";

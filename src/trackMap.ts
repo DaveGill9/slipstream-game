@@ -33,6 +33,27 @@ export function trackMap(track: Track) {
   return canvas;
 }
 
+/** How world pixels map onto the picture. */
+function fit(track: Track) {
+  const { width, height } = MAP_SIZE,
+    { WORLD } = track;
+  const scale = Math.min(
+    (width - PAD * 2) / WORLD.width,
+    (height - PAD * 2) / WORLD.height,
+  );
+  return {
+    scale,
+    ox: (width - WORLD.width * scale) / 2,
+    oy: (height - WORLD.height * scale) / 2,
+  };
+}
+
+/** A world position as a whole picture pixel (the HUD map's kart markers). */
+export function mapPixel(track: Track, x: number, y: number) {
+  const { scale, ox, oy } = fit(track);
+  return { x: Math.floor(ox + x * scale), y: Math.floor(oy + y * scale) };
+}
+
 function paint(track: Track) {
   const { width, height } = MAP_SIZE;
   const theme = THEMES[track.theme];
@@ -52,13 +73,8 @@ function paint(track: Track) {
     for (let x = 0; x < width; x++)
       put(y * width + x, theme.ground[Math.floor((x + y) / 6) % 2]);
 
-  const { WORLD, points, layer } = track;
-  const scale = Math.min(
-    (width - PAD * 2) / WORLD.width,
-    (height - PAD * 2) / WORLD.height,
-  );
-  const ox = (width - WORLD.width * scale) / 2,
-    oy = (height - WORLD.height * scale) / 2;
+  const { points, layer } = track;
+  const { scale, ox, oy } = fit(track);
   const at = (i: number) => {
     const p = points[(i + points.length) % points.length];
     return { x: ox + p.x * scale, y: oy + p.y * scale };

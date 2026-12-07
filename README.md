@@ -15,8 +15,8 @@ From a terminal in the project folder (the IDE terminal is fine):
 npm start
 ```
 
-1. The first run installs dependencies. Every run rebuilds the game if anything in `src/`, `server/`, `assets/`, `index.html` or `package.json` changed, starts the game server (on port 8080, or the next free port) and opens a temporary `https://….trycloudflare.com` link. Once the link responds it is printed and opened in your browser. If it cannot be reached within 90 seconds, the script stops; run it again for a fresh link.
-2. Choose **MULTIPLAYER**, then **CREATE ROOM**. Type your driver name, set up your car, then **CREATE ROOM** again.
+1. The first run installs dependencies. Every run rebuilds the game if anything in `src/`, `server/`, `assets/`, `index.html` or `package.json` changed, starts the game server (on port 8080, or the next free port) and opens a temporary `https://….trycloudflare.com` link. Once the link responds it is printed (it is not opened for you); it leads to the main menu. If it cannot be reached within 90 seconds, the script stops; run it again for a fresh link.
+2. Open the link, choose **MULTIPLAYER**, then **CREATE ROOM**. Type your driver name, set up your car, then **CREATE ROOM** again.
 3. In the race lobby, use **COPY INVITE** and send the link to your friends. They only need a browser: the link takes them straight to the car screen, then into your room.
 4. Pick the track and race settings, everyone selects **READY UP**, then the host selects **START RACE**.
 

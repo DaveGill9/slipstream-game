@@ -3,6 +3,8 @@
 // HUD text blurry and blocky. Here a pixel font is drawn at the screen's own
 // resolution, with every font pixel a whole number of screen pixels, so the
 // HUD keeps the retro look but stays sharp.
+import { MAP_SIZE, mapPixel, trackMap } from "./trackMap";
+import type { Track } from "./track";
 const fontUrl = new URL("../assets/fonts/press-start-2p.woff2", import.meta.url)
   .href;
 // Without the font the HUD falls back to bold monospace.
@@ -17,12 +19,10 @@ try {
 /** Screen pixels per HUD pixel: 2 on a 1080p screen, 5 on 4K. */
 const unit = () =>
   Math.max(1, Math.round((innerHeight * devicePixelRatio) / 450));
-const MAP = { width: 120, height: 80, pad: 8 };
 /** Lights in the rev bar beside the gear. */
 const REV_LIGHTS = 10;
 export interface HudMap {
-  points: { x: number; y: number }[];
-  world: { width: number; height: number };
+  track: Track;
   karts: { x: number; y: number; color: string; me: boolean }[];
 }
 export class Hud {
@@ -56,11 +56,13 @@ export class Hud {
       <div class="hud-watch"><span class="hud-keycap">A</span><span class="hud-dim">WATCHING</span> <span data-hud="watch"></span><span class="hud-keycap">D</span></div>
       <div class="hud-network" data-hud="network"></div>
       <div class="hud-hint"><span class="hud-keycap">ESC</span> PIT MENU</div>
-      <canvas class="hud-panel hud-map"></canvas>`;
+      <canvas class="hud-map"></canvas>`;
     this.root
       .querySelectorAll<HTMLElement>("[data-hud]")
       .forEach((node) => (this.nodes[node.dataset.hud!] = node));
     this.canvas = this.root.querySelector("canvas")!;
+    this.canvas.width = MAP_SIZE.width;
+    this.canvas.height = MAP_SIZE.height;
     this.tagLayer = this.root.querySelector(".hud-tags")!;
     document.body.append(this.root);
     addEventListener("resize", () => this.resize());
@@ -68,8 +70,6 @@ export class Hud {
   }
   resize() {
     this.root.style.setProperty("--u", `${unit() / devicePixelRatio}px`);
-    this.canvas.width = MAP.width * unit();
-    this.canvas.height = MAP.height * unit();
   }
   /** "race" shows everything; "status" only the connection message (podium);
    * "off" hides the HUD (menus and lobby). */
@@ -148,41 +148,40 @@ export class Hud {
     for (let i = tags.length; i < this.tagNodes.length; i++)
       this.tagNodes[i].hidden = true;
   }
-  map({ points, world, karts }: HudMap) {
-    const u = unit(),
-      c = this.canvas.getContext("2d")!;
-    const inner = {
-      width: MAP.width - MAP.pad * 2,
-      height: MAP.height - MAP.pad * 2,
-    };
-    // Fit the whole circuit inside the map window.
-    const scale =
-      Math.min(inner.width / world.width, inner.height / world.height) * u;
-    const ox = (this.canvas.width - world.width * scale) / 2,
-      oy = (this.canvas.height - world.height * scale) / 2;
-    c.clearRect(0, 0, this.canvas.width, this.canvas.height);
-    c.strokeStyle = "#7b8c78";
-    c.lineWidth = 4 * u;
-    c.lineJoin = "round";
-    c.beginPath();
-    points.forEach((p, i) =>
-      i
-        ? c.lineTo(ox + p.x * scale, oy + p.y * scale)
-        : c.moveTo(ox + p.x * scale, oy + p.y * scale),
-    );
-    c.closePath();
-    c.stroke();
-    // Our own kart is drawn last and larger so it is never hidden.
-    for (const kart of [...karts].sort((a, b) => Number(a.me) - Number(b.me))) {
-      const size = (kart.me ? 5 : 3) * u;
-      const x = Math.round(ox + kart.x * scale - size / 2),
-        y = Math.round(oy + kart.y * scale - size / 2);
+  private lastMap = "";
+  /** The track select's picture of the circuit, with a pixel marker for
+   * each kart. Drawn at the picture's own size and scaled up pixelated, so it
+   * matches the menus; only redrawn when a marker moves a whole pixel. */
+  map({ track, karts }: HudMap) {
+    // Our own kart is drawn last so it is never hidden.
+    const marks = [...karts]
+      .sort((a, b) => Number(a.me) - Number(b.me))
+      .map((kart) => ({ ...mapPixel(track, kart.x, kart.y), kart }));
+    const key =
+      track.id +
+      marks.map((m) => `${m.x},${m.y},${m.kart.color}`).join(";");
+    if (key === this.lastMap) return;
+    this.lastMap = key;
+    const c = this.canvas.getContext("2d")!;
+    c.drawImage(trackMap(track), 0, 0);
+    for (const { x, y, kart } of marks) {
       if (kart.me) {
+        // Yours: the same, in a cream ring, so it stands out.
         c.fillStyle = "#172f2b";
-        c.fillRect(x - u, y - u, size + 2 * u, size + 2 * u);
+        c.fillRect(x - 3, y - 2, 7, 5);
+        c.fillRect(x - 2, y - 3, 5, 7);
+        c.fillStyle = "#f4ecd0";
+        c.fillRect(x - 2, y - 2, 5, 5);
+        c.fillStyle = kart.color;
+        c.fillRect(x - 1, y - 1, 3, 3);
+      } else {
+        // 3 px in the kart's colour, outlined dark with the corners cut.
+        c.fillStyle = "#172f2b";
+        c.fillRect(x - 2, y - 1, 5, 3);
+        c.fillRect(x - 1, y - 2, 3, 5);
+        c.fillStyle = kart.color;
+        c.fillRect(x - 1, y - 1, 3, 3);
       }
-      c.fillStyle = kart.color;
-      c.fillRect(x, y, size, size);
     }
   }
 }

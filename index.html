@@ -1150,14 +1150,21 @@
         border: var(--u) solid #83937a;
         text-shadow: none;
       }
+      /* The track select's circuit picture, framed like its carousel card:
+         a cream border with notched corners and a hard ink shadow. */
       .hud-map {
         position: absolute;
-        right: calc(10 * var(--u));
-        bottom: calc(10 * var(--u));
-        box-sizing: content-box;
+        right: calc(12 * var(--u));
+        bottom: calc(12 * var(--u));
         width: calc(120 * var(--u));
-        height: calc(80 * var(--u));
-        padding: 0;
+        height: calc(76 * var(--u));
+        image-rendering: pixelated;
+        box-shadow:
+          0 calc(-2 * var(--u)) 0 0 #edf0da,
+          0 calc(2 * var(--u)) 0 0 #edf0da,
+          calc(-2 * var(--u)) 0 0 0 #edf0da,
+          calc(2 * var(--u)) 0 0 0 #edf0da,
+          calc(4 * var(--u)) calc(4 * var(--u)) 0 0 #172f2b80;
       }
     </style>
   </head>

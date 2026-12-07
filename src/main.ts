@@ -2925,8 +2925,7 @@ class Race extends Phaser.Scene {
             : "#edf0da",
     );
     hud.map({
-      points: this.track.points,
-      world: this.track.WORLD,
+      track: this.track,
       karts: this.sim.karts.map((k) => ({
         x: k.body.position.x,
         y: k.body.position.y,
