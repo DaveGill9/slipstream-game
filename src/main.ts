@@ -426,6 +426,8 @@ class Race extends Phaser.Scene {
   lastCount = "";
   wasCounting = false;
   listeningTo?: Simulation;
+  /** When each other kart last crashed (ms), so a pile-up is not a roar. */
+  lastCrash = new Map<string, number>();
   track: Track = defaultTrack;
   // The solo choice; online rooms use whatever the host picked.
   soloTrack: Track = defaultTrack;
@@ -1338,6 +1340,7 @@ class Race extends Phaser.Scene {
     // A new field of computer cars for every race.
     this.botSeed = String(Math.random());
     this.dressKarts(this.soloCars());
+    audio.shuffleEngines();
     // The menu background may be showing another circuit.
     this.stopAttract();
     this.setTrack(this.soloTrack, false, this.options.easy);
@@ -1826,6 +1829,7 @@ class Race extends Phaser.Scene {
       this.stopAttract();
       this.cameras.main.centerOn(p.x, p.y);
       this.state = "countdown";
+      audio.shuffleEngines();
       this.fitCamera();
       this.skipFlyover = false;
       this.inputLog = [];
@@ -2002,6 +2006,19 @@ class Race extends Phaser.Scene {
   clearTyreMarks() {
     this.marks.clear();
     this.bridgeMarks?.clear();
+  }
+  /** How far a point of the world is from the middle of the screen, and
+   * where it is from left (-1) to right (1), allowing for the camera turn. */
+  heardFrom(x: number, y: number) {
+    const cam = this.cameras.main,
+      cx = cam.scrollX + cam.width / 2,
+      cy = cam.scrollY + cam.height / 2,
+      across =
+        (x - cx) * Math.cos(this.camTurn) - (y - cy) * Math.sin(this.camTurn);
+    return {
+      distance: Math.hypot(x - cx, y - cy),
+      pan: (across * cam.zoom) / (cam.width / 2),
+    };
   }
   skidIntensity(k: Kart) {
     if (k.body.speed <= 2 || k.resetRemaining) return 0;
@@ -2506,15 +2523,30 @@ class Race extends Phaser.Scene {
         for (const pair of event.pairs) {
           const one = pair.bodyA.parent,
             other = pair.bodyB.parent;
-          if (pair.isSensor || (one.label !== mine && other.label !== mine))
+          if (pair.isSensor) continue;
+          const normal = pair.collision.normal,
+            strength =
+              Math.abs(
+                (one.velocity.x - other.velocity.x) * normal.x +
+                  (one.velocity.y - other.velocity.y) * normal.y,
+              ) / 4,
+            kind =
+              one.label === "wall" || other.label === "wall" ? "wall" : "kart";
+          if (one.label === mine || other.label === mine) {
+            audio.crash(strength, kind);
             continue;
-          const normal = pair.collision.normal;
-          audio.bump(
-            Math.abs(
-              (one.velocity.x - other.velocity.x) * normal.x +
-                (one.velocity.y - other.velocity.y) * normal.y,
-            ) / 4,
+          }
+          // Someone else's crash, heard from the middle of the screen.
+          const kart = one.label === "wall" ? other : one,
+            now = performance.now();
+          if (now - (this.lastCrash.get(kart.label) ?? 0) < 200) continue;
+          this.lastCrash.set(kart.label, now);
+          const { distance, pan } = this.heardFrom(
+            kart.position.x,
+            kart.position.y,
           );
+          if (distance < 700)
+            audio.crash(strength, kind, 0.7 * (1 - distance / 700) ** 1.4, pan);
         }
       });
     }
@@ -2522,6 +2554,7 @@ class Race extends Phaser.Scene {
     audio.drive(
       onTrack && !player.finish
         ? {
+            kart: player.id,
             speed: Math.hypot(b.velocity.x, b.velocity.y) * 13,
             gear: player.gear,
             revs:
@@ -2534,7 +2567,6 @@ class Race extends Phaser.Scene {
               this.state === "race"
                 ? Math.max(this.skidIntensity(player), loadSqueal(player))
                 : 0,
-            draft: player.draft,
           }
         : null,
     );
