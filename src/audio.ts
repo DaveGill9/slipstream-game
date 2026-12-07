@@ -1,3 +1,4 @@
+/// <reference types="vite/client" />
 // Game audio: background music (a looped CC0 track, see assets/music/CREDITS.md),
 // one crowd recording (CC BY, see assets/sounds/CREDITS.md) and sound effects
 // synthesised with the Web Audio API.
@@ -11,6 +12,16 @@ const cheerUrl = new URL(
   "../assets/sounds/crowd_cheering.mp3",
   import.meta.url,
 ).href;
+/** The engine loops, one per kart (see `GameAudio.engineFor`). */
+const engineUrls = Object.entries(
+  import.meta.glob("../assets/sounds/engines/*.wav", {
+    eager: true,
+    query: "?url",
+    import: "default",
+  }) as Record<string, string>,
+)
+  .sort(([a], [b]) => a.localeCompare(b))
+  .map(([, url]) => url);
 const storageKey = "slipstream-audio";
 export interface AudioSettings {
   music: number;
@@ -23,12 +34,13 @@ export interface DriveState {
   gear: number;
   /** Engine revs, 0 to 1 at the gear's limit. */
   revs: number;
+  /** Which kart is ours (picks its engine loop). */
+  kart: number;
   /** In the middle of a gear change. */
   shifting: boolean;
   throttle: number;
   /** Tyre slip intensity, 0 to 1. */
   skid: number;
-  draft: number;
 }
 /** Another kart heard from where the camera is (see GameAudio.traffic). */
 export interface Traffic {
@@ -77,100 +89,72 @@ export const engineNote = (gear: number, revs: number) => {
  * from the gearbox (`GameAudio.shiftUp`).
  */
 export const SHIFT_SOUND = { cut: 0.11, clean: 0.06, dip: 0.25, fall: 0.86 };
-/** Soft clipping for the engine's grit. */
-let gritCurve: Float32Array<ArrayBuffer> | undefined;
-const grit = () => {
-  if (gritCurve) return gritCurve;
-  gritCurve = new Float32Array(1024);
-  for (let i = 0; i < gritCurve.length; i++) {
-    const x = (i / (gritCurve.length - 1)) * 2 - 1;
-    gritCurve[i] = Math.tanh(2.6 * x) / Math.tanh(2.6);
-  }
-  return gritCurve;
-};
+/** A recorded engine loop (assets/sounds/engines, see CREDITS.md there),
+ * with the gain that brings it to the same loudness as the others. */
+export interface EngineSample {
+  buffer: AudioBuffer;
+  gain: number;
+}
+/** How far a loop is sped up: (note / idle note) ^ `curve`, so from idle
+ * to the limit (about 7 times the note) a loop plays about 3 times faster.
+ * Following the note in full made the recordings chipmunk. `level` is the
+ * loudness each loop is evened out to. */
+export const ENGINE_LOOP = { curve: 0.6, level: 0.6 };
 /**
- * One kart's engine (and, for other karts, its tyre squeal): a steady hum.
- * A saw for the note, a quieter saw an exact octave up and a sine under
- * them, plus a breath of noise, gently clipped for a little grit, through
- * a low-pass that opens with the revs. Nothing in it beats or pulses: a
- * firing-rate throb, a square an octave down (heard as single putts at
- * idle), two saws slightly out of tune (a slow wobble) and a rev limiter
- * that cut the sound in and out all sounded like chugging, and went.
+ * One kart's engine (and, for other karts, its tyre squeal): a recorded
+ * engine loop (Dec 2026; the owner found the synthesised hum sounded like
+ * a vacuum) sped up with the revs, through a low-pass that darkens it off
+ * the throttle. Each kart has its own loop (`GameAudio.engineFor`), so
+ * karts sound different; `use()` swaps the loop when a voice moves to
+ * another kart.
  */
 export class EngineSound {
-  private saw: OscillatorNode;
-  private saw2: OscillatorNode;
-  private sub: OscillatorNode;
-  private drive: GainNode;
-  private breath: GainNode;
-  private breathFilter: BiquadFilterNode;
+  private source?: AudioBufferSourceNode;
+  private sample?: EngineSample;
+  private trim: GainNode;
   private filter: BiquadFilterNode;
-  private level: GainNode;
   private out: GainNode;
   private pan?: StereoPannerNode;
-  private skid?: GainNode;
-  private skidFilter?: BiquadFilterNode;
+  private tyres?: TyreSound;
   /** The kart it is following (other karts' voices), or -1. */
   kart = -1;
-  /** Gear last heard (0: none yet), and when a change up's cut ends. */
+  /** Gear last heard (0: none yet), when a change up's cut ends, and the
+   * playback rate now. */
   private gear = 0;
   private cutUntil = 0;
+  private rate = 1;
   constructor(
     private ctx: AudioContext,
     noise: AudioBuffer,
     to: AudioNode,
     { panned = false, squeal = false } = {},
   ) {
-    const gain = (value: number) => {
-      const node = ctx.createGain();
-      node.gain.value = value;
-      return node;
-    };
-    const osc = (type: OscillatorType) => {
-      const node = ctx.createOscillator();
-      node.type = type;
-      node.start();
-      return node;
-    };
-    this.out = gain(0);
+    this.out = ctx.createGain();
+    this.out.gain.value = 0;
     if (panned && ctx.createStereoPanner) {
       this.pan = ctx.createStereoPanner();
       this.out.connect(this.pan).connect(to);
     } else this.out.connect(to);
-    this.level = gain(0.7);
-    this.level.connect(this.out);
     this.filter = ctx.createBiquadFilter();
     this.filter.type = "lowpass";
-    this.filter.Q.value = 0.7;
-    this.filter.connect(this.level);
-    const shaper = ctx.createWaveShaper();
-    shaper.curve = grit();
-    shaper.oversample = "2x";
-    shaper.connect(this.filter);
-    this.drive = gain(0.8);
-    this.drive.connect(shaper);
-    this.saw = osc("sawtooth");
-    this.saw.connect(this.drive);
-    this.saw2 = osc("sawtooth");
-    this.saw2.connect(gain(0.3)).connect(this.drive);
-    this.sub = osc("sine");
-    this.sub.connect(gain(0.8)).connect(this.drive);
-    const hiss = ctx.createBufferSource();
-    hiss.buffer = noise;
-    hiss.loop = true;
-    hiss.start(0, Math.random() * noise.duration);
-    this.breathFilter = ctx.createBiquadFilter();
-    this.breathFilter.type = "bandpass";
-    this.breathFilter.Q.value = 0.9;
-    this.breath = gain(0);
-    hiss.connect(this.breathFilter).connect(this.breath).connect(this.drive);
-    if (squeal) {
-      this.skidFilter = ctx.createBiquadFilter();
-      this.skidFilter.type = "bandpass";
-      this.skidFilter.Q.value = 5;
-      this.skid = gain(0);
-      hiss.connect(this.skidFilter).connect(this.skid).connect(this.pan ?? to);
-    }
+    this.filter.Q.value = 0.5;
+    this.filter.connect(this.out);
+    this.trim = ctx.createGain();
+    this.trim.connect(this.filter);
+    if (squeal) this.tyres = new TyreSound(ctx, noise, this.pan ?? to);
+  }
+  /** Plays this loop (a kart's own engine) from now on. */
+  use(sample: EngineSample | undefined) {
+    if (!sample || sample === this.sample) return;
+    this.sample = sample;
+    this.source?.stop();
+    const source = (this.source = this.ctx.createBufferSource());
+    source.buffer = sample.buffer;
+    source.loop = true;
+    source.playbackRate.value = this.rate;
+    source.connect(this.trim);
+    source.start(0, Math.random() * sample.buffer.duration);
+    this.trim.gain.value = sample.gain;
   }
   /** Sets the sound for this moment. `volume` scales everything. */
   set(
@@ -181,7 +165,6 @@ export class EngineSound {
       shifting = false,
       skid = 0,
       pan = 0,
-      detune = 1,
     }: {
       gear: number;
       revs: number;
@@ -189,45 +172,38 @@ export class EngineSound {
       shifting?: boolean;
       skid?: number;
       pan?: number;
-      detune?: number;
     },
     volume: number,
   ) {
     const t = this.ctx.currentTime;
-    const { rev, lift, pitch: note } = engineNote(gear, Math.min(revs, 1)),
-      pitch = note * detune,
-      on = Math.max(0, throttle);
+    const { rev, lift, pitch } = engineNote(gear, Math.min(revs, 1)),
+      rate = (pitch / ENGINE_NOTE.idle) ** ENGINE_LOOP.curve,
+      on = Math.max(0, throttle),
+      playback = this.source?.playbackRate;
+    this.rate = rate;
     if (this.gear && gear > this.gear) {
       // A change up: the throttle cuts and the revs fall.
-      const fall = pitch * SHIFT_SOUND.fall;
-      for (const [o, octave] of [
-        [this.saw, 1],
-        [this.saw2, 2],
-        [this.sub, 1],
-      ] as const) {
-        o.frequency.cancelScheduledValues(t);
-        o.frequency.setTargetAtTime(fall * octave, t, 0.02);
-      }
+      playback?.cancelScheduledValues(t);
+      playback?.setTargetAtTime(
+        rate * SHIFT_SOUND.fall ** ENGINE_LOOP.curve,
+        t,
+        0.02,
+      );
       this.out.gain.cancelScheduledValues(t);
       this.out.gain.setTargetAtTime(volume * SHIFT_SOUND.dip, t, 0.012);
       this.cutUntil = t + (shifting ? SHIFT_SOUND.cut : SHIFT_SOUND.clean);
     }
     this.gear = gear;
     this.pan?.pan.setTargetAtTime(Math.max(-0.9, Math.min(0.9, pan)), t, 0.08);
-    if (this.skid && this.skidFilter) {
-      this.skidFilter.frequency.setTargetAtTime(1700 + 1400 * skid, t, 0.04);
-      this.skid.gain.setTargetAtTime(volume * 2.2 * skid, t, 0.04);
-    }
+    this.tyres?.set(skid, volume * 2.2);
     // Through the cut, leave the note and volume falling.
     if (t < this.cutUntil) return;
-    this.saw.frequency.setTargetAtTime(pitch, t, 0.04);
-    this.saw2.frequency.setTargetAtTime(pitch * 2, t, 0.04);
-    this.sub.frequency.setTargetAtTime(pitch, t, 0.04);
-    // More throttle drives the clipping harder: rougher under load.
-    this.drive.gain.setTargetAtTime(0.7 + 1.1 * on + 0.6 * lift, t, 0.05);
-    this.breathFilter.frequency.setTargetAtTime(600 + 1400 * rev, t, 0.05);
-    this.breath.gain.setTargetAtTime(0.08 + 0.35 * rev * (0.4 + on), t, 0.05);
-    this.filter.frequency.setTargetAtTime(380 + 2000 * lift + 500 * on, t, 0.05);
+    playback?.setTargetAtTime(rate, t, 0.04);
+    this.filter.frequency.setTargetAtTime(
+      900 + 2500 * on + 4000 * lift,
+      t,
+      0.05,
+    );
     this.out.gain.setTargetAtTime(
       volume * (0.6 + 0.4 * on + 0.1 * rev + 0.2 * lift),
       t,
@@ -238,7 +214,39 @@ export class EngineSound {
     const t = this.ctx.currentTime;
     this.gear = 0;
     this.out.gain.setTargetAtTime(0, t, 0.1);
-    this.skid?.gain.setTargetAtTime(0, t, 0.1);
+    this.tyres?.set(0, 0);
+  }
+}
+/**
+ * Tyre squeal: a band of noise that climbs with the slide. This is the
+ * original squeal; synthesised replacements (a scrub and spark crackle that
+ * sounded like scraping) and recordings (too intense, or annoying) were
+ * tried in Dec 2026 and the owner went back to this.
+ */
+export class TyreSound {
+  private level: GainNode;
+  private band: BiquadFilterNode;
+  constructor(
+    private ctx: AudioContext,
+    noise: AudioBuffer,
+    to: AudioNode,
+  ) {
+    const hiss = ctx.createBufferSource();
+    hiss.buffer = noise;
+    hiss.loop = true;
+    hiss.start(0, Math.random() * noise.duration);
+    this.band = ctx.createBiquadFilter();
+    this.band.type = "bandpass";
+    this.band.Q.value = 5;
+    this.level = ctx.createGain();
+    this.level.gain.value = 0;
+    hiss.connect(this.band).connect(this.level).connect(to);
+  }
+  /** `skid` 0 to 1; `loud` is the gain at a full slide. */
+  set(skid: number, loud: number) {
+    const t = this.ctx.currentTime;
+    this.band.frequency.setTargetAtTime(1700 + 1400 * skid, t, 0.04);
+    this.level.gain.setTargetAtTime(loud * skid, t, 0.04);
   }
 }
 /** Loudness of your own engine; other karts' are scaled from it. */
@@ -261,9 +269,7 @@ export class GameAudio {
   private musicGain!: GainNode;
   private sfxGain!: GainNode;
   private engine!: EngineSound;
-  private skidGain!: GainNode;
-  private skidFilter!: BiquadFilterNode;
-  private windGain!: GainNode;
+  private tyres!: TyreSound;
   private noise!: AudioBuffer;
   private lastBump = 0;
   /** Fades the music out for races and back in for the menus. */
@@ -274,6 +280,9 @@ export class GameAudio {
   private crowdLoops?: { applause: AudioBuffer };
   private cheering?: AudioBuffer;
   private voices: EngineSound[] = [];
+  /** The loaded engine loops, and which kart has which (shuffled). */
+  private engines: EngineSample[] = [];
+  private engineOrder: number[] = [];
   /** Your gear last frame (0: not driving). */
   private lastGear = 0;
   constructor() {
@@ -341,29 +350,14 @@ export class GameAudio {
     this.apply();
     // Build the crowd for the flyover now, while the menus are up.
     setTimeout(() => this.prepareCrowd(), 1500);
-    // One noise buffer feeds the engines' breath, the tyre squeal and the
-    // wind.
+    // One noise buffer feeds the engines' rasp, the tyres, crashes and
+    // scrapes.
     this.noise = ctx.createBuffer(1, ctx.sampleRate * 2, ctx.sampleRate);
     const samples = this.noise.getChannelData(0);
     for (let i = 0; i < samples.length; i++) samples[i] = Math.random() * 2 - 1;
     this.engine = new EngineSound(ctx, this.noise, this.sfxGain);
-    const hiss = ctx.createBufferSource();
-    hiss.buffer = this.noise;
-    hiss.loop = true;
-    const band = (frequency: number, q: number, to: AudioNode) => {
-      const filter = ctx.createBiquadFilter();
-      filter.type = "bandpass";
-      filter.frequency.value = frequency;
-      filter.Q.value = q;
-      filter.connect(to);
-      hiss.connect(filter);
-      return filter;
-    };
-    this.skidGain = gain(0, this.sfxGain);
-    this.windGain = gain(0, this.sfxGain);
-    this.skidFilter = band(2400, 5, this.skidGain);
-    band(700, 0.6, this.windGain);
-    hiss.start();
+    this.loadEngines();
+    this.tyres = new TyreSound(ctx, this.noise, this.sfxGain);
     fetch(musicUrl)
       .then((response) => {
         if (!response.ok) throw Error(`HTTP ${response.status}`);
@@ -466,55 +460,194 @@ export class GameAudio {
   reset() {
     this.tone(420, 0.35, { slideTo: 110, type: "sawtooth", volume: 0.12 });
   }
-  /** A knock against a wall or another kart; strength is 0 to 1. */
-  bump(strength: number) {
-    const ctx = this.ctx;
-    if (!ctx || ctx.state !== "running") return;
-    const level = Math.min(1, strength);
-    if (level < 0.08 || ctx.currentTime - this.lastBump < 0.12) return;
-    this.lastBump = ctx.currentTime;
-    const at = ctx.currentTime;
-    const crunch = ctx.createBufferSource(),
+  /** Where one-shot sounds go: straight out, or panned. */
+  private output(pan: number): AudioNode {
+    const ctx = this.ctx!;
+    if (!pan || !ctx.createStereoPanner) return this.sfxGain;
+    const panner = ctx.createStereoPanner();
+    panner.pan.value = Math.max(-0.9, Math.min(0.9, pan));
+    panner.connect(this.sfxGain);
+    return panner;
+  }
+  /** A short burst of filtered noise. */
+  private burst(
+    at: number,
+    length: number,
+    type: BiquadFilterType,
+    frequency: number,
+    q: number,
+    level: number,
+    to: AudioNode = this.sfxGain,
+  ) {
+    const ctx = this.ctx!;
+    const noise = ctx.createBufferSource(),
       filter = ctx.createBiquadFilter(),
       env = ctx.createGain();
-    crunch.buffer = this.noise;
-    filter.type = "lowpass";
-    filter.frequency.value = 500 + level * 1500;
-    env.gain.setValueAtTime(0.15 + level * 0.5, at);
-    env.gain.exponentialRampToValueAtTime(0.0001, at + 0.16);
-    crunch.connect(filter).connect(env).connect(this.sfxGain);
-    crunch.start(at, Math.random());
-    crunch.stop(at + 0.2);
-    this.tone(95, 0.14, {
-      type: "sine",
-      volume: 0.2 + level * 0.4,
-      slideTo: 45,
-    });
+    noise.buffer = this.noise;
+    filter.type = type;
+    filter.frequency.value = frequency;
+    filter.Q.value = q;
+    env.gain.setValueAtTime(0, at);
+    env.gain.linearRampToValueAtTime(level, at + 0.003);
+    env.gain.exponentialRampToValueAtTime(0.0001, at + length);
+    noise.connect(filter).connect(env).connect(to);
+    noise.start(at, Math.random() * (this.noise.duration - length - 0.1));
+    noise.stop(at + length + 0.02);
+  }
+  /** A ringing partial (metal), falling off over `length`. */
+  private ring(
+    at: number,
+    frequency: number,
+    length: number,
+    level: number,
+    to: AudioNode,
+  ) {
+    const ctx = this.ctx!;
+    const osc = ctx.createOscillator(),
+      env = ctx.createGain();
+    osc.frequency.setValueAtTime(frequency, at);
+    osc.frequency.exponentialRampToValueAtTime(frequency * 0.97, at + length);
+    env.gain.setValueAtTime(0, at);
+    env.gain.linearRampToValueAtTime(level, at + 0.002);
+    env.gain.exponentialRampToValueAtTime(0.0001, at + length);
+    osc.connect(env).connect(to);
+    osc.start(at);
+    osc.stop(at + length + 0.02);
+  }
+  /**
+   * A crash; `strength` is 0 to 1. Every hit has a heavy thud (a falling
+   * low sine and a lowpassed knock). Into a wall it adds a crunch of tyre
+   * wall and concrete and, when hard, bits rattling down after it; into
+   * another kart a clang of bodywork (inharmonic partials that ring
+   * briefly) and a crunch. `level` scales it (other karts far away) and
+   * `pan` places it.
+   */
+  crash(strength: number, kind: "wall" | "kart", level = 1, pan = 0) {
+    const ctx = this.ctx;
+    if (!ctx || ctx.state !== "running") return;
+    const hit = Math.min(1, strength);
+    if (hit < 0.08 || level < 0.03) return;
+    if (level >= 1) {
+      if (ctx.currentTime - this.lastBump < 0.12) return;
+      this.lastBump = ctx.currentTime;
+    }
+    const at = ctx.currentTime,
+      out = this.output(pan),
+      loud = level * (0.35 + 0.65 * hit);
+    // The thud.
+    const thud = ctx.createOscillator(),
+      env = ctx.createGain();
+    thud.type = "sine";
+    thud.frequency.setValueAtTime(90 + 40 * hit, at);
+    thud.frequency.exponentialRampToValueAtTime(38, at + 0.2);
+    env.gain.setValueAtTime(0, at);
+    env.gain.linearRampToValueAtTime(0.55 * loud, at + 0.004);
+    env.gain.exponentialRampToValueAtTime(0.0001, at + 0.22 + 0.1 * hit);
+    thud.connect(env).connect(out);
+    thud.start(at);
+    thud.stop(at + 0.36);
+    this.burst(
+      at,
+      0.09 + 0.06 * hit,
+      "lowpass",
+      320 + 400 * hit,
+      1,
+      0.7 * loud,
+      out,
+    );
+    if (kind === "wall") {
+      this.burst(
+        at,
+        0.12 + 0.1 * hit,
+        "bandpass",
+        700 + 500 * hit,
+        0.9,
+        0.55 * loud,
+        out,
+      );
+      if (hit > 0.35)
+        for (let i = 0; i < 3 + Math.round(4 * hit); i++)
+          this.burst(
+            at + 0.04 + Math.random() * 0.28,
+            0.02 + Math.random() * 0.03,
+            "bandpass",
+            1800 + Math.random() * 2600,
+            3,
+            (0.08 + 0.12 * Math.random()) * loud,
+            out,
+          );
+    } else {
+      const base = 380 + Math.random() * 160;
+      [1, 2.76, 5.4, 8.93].forEach((ratio, i) =>
+        this.ring(
+          at,
+          base * ratio,
+          (0.18 + 0.2 * hit) / (1 + i * 0.5),
+          (0.07 / (1 + i * 0.6)) * loud,
+          out,
+        ),
+      );
+      this.burst(at, 0.1 + 0.06 * hit, "bandpass", 1600, 1.2, 0.4 * loud, out);
+    }
+  }
+  /** A knock from the old sound set; now a wall crash. */
+  bump(strength: number) {
+    this.crash(strength, "wall");
+  }
+  /** Loads the engine loops and evens out their loudness. */
+  private loadEngines() {
+    const ctx = this.ctx!;
+    Promise.all(
+      engineUrls.map((url) =>
+        fetch(url)
+          .then((response) => {
+            if (!response.ok) throw Error(`HTTP ${response.status}`);
+            return response.arrayBuffer();
+          })
+          .then((data) => ctx.decodeAudioData(data)),
+      ),
+    )
+      .then((buffers) => {
+        this.engines = buffers.map((buffer) => {
+          const x = buffer.getChannelData(0);
+          let sum = 0;
+          for (let i = 0; i < x.length; i++) sum += x[i] * x[i];
+          return {
+            buffer,
+            gain: ENGINE_LOOP.level / Math.sqrt(sum / x.length || 1),
+          };
+        });
+        if (!this.engineOrder.length) this.shuffleEngines();
+      })
+      .catch((error) => console.warn("Engines could not be loaded:", error));
+  }
+  /** Deals the engine loops out to the karts afresh: call as a race starts. */
+  shuffleEngines() {
+    const order = this.engines.map((_, i) => i);
+    for (let i = order.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [order[i], order[j]] = [order[j], order[i]];
+    }
+    this.engineOrder = order;
+  }
+  /** A kart's engine loop (none until they have loaded). */
+  private engineFor(kart: number) {
+    if (!this.engineOrder.length) return undefined;
+    return this.engines[this.engineOrder[kart % this.engineOrder.length]];
   }
   /** Call every frame; pass null whenever the player is not on track. */
   drive(state: DriveState | null) {
     const ctx = this.ctx;
     if (!ctx) return;
-    const t = ctx.currentTime;
-    const kmh = Math.max(0, state?.speed ?? 0),
-      ratio = Math.min(1.15, kmh / 100);
     if (state) {
       if (this.lastGear && state.gear > this.lastGear) this.shiftUp(state);
+      this.engine.use(this.engineFor(state.kart));
       this.engine.set(state, ENGINE_VOLUME);
     } else this.engine.silence();
     this.lastGear = state?.gear ?? 0;
-    const skid = state?.skid ?? 0;
-    this.skidFilter.frequency.setTargetAtTime(1700 + 1400 * skid, t, 0.04);
-    this.skidGain.gain.setTargetAtTime(
-      skid * (0.18 + 0.1 * ratio),
-      t,
-      0.04,
-    );
-    this.windGain.gain.setTargetAtTime(
-      state ? 0.03 * ratio + 0.12 * state.draft : 0,
-      t,
-      0.15,
-    );
+    // Louder the faster you are sliding.
+    const fast = Math.min(1.15, Math.max(0, state?.speed ?? 0) / 100);
+    this.tyres.set(state?.skid ?? 0, 0.18 + 0.1 * fast);
   }
   /** Music in the menus, none in a race. Call every frame. */
   music(on: boolean) {
@@ -568,12 +701,9 @@ export class GameAudio {
         continue;
       }
       const close = 1 - k.distance / HEARING.distance;
+      v.use(this.engineFor(k.id));
       v.set(
-        {
-          ...k,
-          // Every kart has its own engine note, so they can be told apart.
-          detune: 0.93 + (k.id % 5) * 0.035,
-        },
+        k,
         // Fades more gently than the square of the distance, so a pack
         // around you is heard, and stays under your own engine.
         ENGINE_VOLUME * 0.7 * close ** 1.4,
@@ -585,39 +715,17 @@ export class GameAudio {
     if (distance >= HEARING.distance) return;
     this.boost(0.55 * (1 - distance / HEARING.distance) ** 1.4, pan);
   }
-  /** A clean manual change up: a crisp click and a little bark. */
   /** Your change up, on top of the engine's cut: a low exhaust blat as the
    * throttle shuts and a short click from the gearbox. */
   private shiftUp({ revs, throttle }: DriveState) {
     const ctx = this.ctx!,
       t = ctx.currentTime,
       loud = 0.5 + 0.5 * Math.min(1, revs) * Math.max(0.3, throttle);
-    const burst = (
-      at: number,
-      length: number,
-      type: BiquadFilterType,
-      frequency: number,
-      level: number,
-    ) => {
-      const noise = ctx.createBufferSource(),
-        filter = ctx.createBiquadFilter(),
-        env = ctx.createGain();
-      noise.buffer = this.noise;
-      filter.type = type;
-      filter.frequency.value = frequency;
-      filter.Q.value = type === "lowpass" ? 1.2 : 2;
-      env.gain.setValueAtTime(0, at);
-      env.gain.linearRampToValueAtTime(level, at + 0.004);
-      env.gain.exponentialRampToValueAtTime(0.0001, at + length);
-      noise.connect(filter).connect(env).connect(this.sfxGain);
-      noise.start(at, Math.random() * (this.noise.duration - 0.3));
-      noise.stop(at + length + 0.02);
-    };
     // Blat: a rough low thump with a falling body under it.
-    burst(t, 0.13, "lowpass", 420, 0.32 * loud);
+    this.burst(t, 0.13, "lowpass", 420, 1.2, 0.32 * loud);
     this.tone(110, 0.1, { type: "sawtooth", volume: 0.07 * loud, slideTo: 60 });
     // Click of the gear going in, just after the cut.
-    burst(t + 0.05, 0.025, "bandpass", 3200, 0.12);
+    this.burst(t + 0.05, 0.025, "bandpass", 3200, 2, 0.12);
   }
   cleanShift() {
     this.tone(1400, 0.035, { type: "square", volume: 0.05 });

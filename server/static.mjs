@@ -14,6 +14,8 @@ const types = {
   ".ico": "image/x-icon",
   ".woff2": "font/woff2",
   ".ogg": "audio/ogg",
+  ".wav": "audio/wav",
+  ".mp3": "audio/mpeg",
 };
 export function makeServer(directory = root) {
   return createServer(async (req, res) => {
