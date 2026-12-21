@@ -16,6 +16,7 @@ export interface NetKart {
   lapTimes: number[];
   lapStartedAt: number;
   resetRemaining: number;
+  resetCount?: number;
   respawnGrace: number;
   draft: number;
   boost: number;
@@ -69,6 +70,8 @@ export interface RoomState {
   countdown: number;
   raceId: number;
   time: number;
+  tick?: number;
+  sentAt?: number;
   finishRemaining: number | null;
   results: RaceResults | null;
   /** Championship length (0 = free play) and races run so far. */
@@ -256,9 +259,9 @@ export class OnlineClient {
       this.socket.send(JSON.stringify(data));
   }
   /** Sends driving input and returns its sequence number. */
-  input(input: Input, reset = false) {
+  input(input: Input, reset = false, tick?: number) {
     const seq = this.seq++;
-    this.send({ type: "input", ...input, reset, seq });
+    this.send({ type: "input", ...input, reset, seq, tick });
     return seq;
   }
   invite() {

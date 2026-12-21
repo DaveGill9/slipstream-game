@@ -407,3 +407,51 @@ test("each racer brings a car; name and car can change in the lobby only", () =>
   assert.equal(room.snapshot().members[0].name, "Dave");
   assert.deepEqual(cars()[0], { colour: 3, trim: 4, body: 1, stripes: 2 });
 });
+
+test("batched steering matches uninterrupted local physics on the scheduled ticks", () => {
+  const { room, a, b } = setup();
+  start(room, a, b);
+  const local = new Simulation(2, new Set([0, 1]), room.sim.track, room.laps, true);
+  const idle = { throttle: 0, steer: 0, drift: false, gear: 0 };
+  try {
+    for (let tick = 1; tick <= 90; tick += 3) {
+      const inputs = [0, 1, 2].map(i => ({
+        ...idle,
+        throttle: 1,
+        steer: tick < 40 ? 0 : [1, 0, -1][i],
+      }));
+      inputs.forEach((input, i) => room.message(a, {
+        type: "input", ...input, tick: tick + i, seq: tick + i,
+      }));
+      assert.ok(a.seq < tick);
+      for (const [i, input] of inputs.entries()) {
+        local.step(input, new Map([[0, input], [1, idle]]));
+        room.tick();
+        assert.equal(a.seq, tick + i);
+        assert.equal(room.snapshot().tick, tick + i);
+        assert.deepEqual(room.sim.karts[0].body.position, local.karts[0].body.position);
+      }
+    }
+  } finally {
+    local.destroy();
+    room.destroy();
+  }
+});
+
+test("late controls preserve a reset and disconnect discards future inputs", () => {
+  const { room, a, b } = setup();
+  start(room, a, b);
+  const command = { type: "input", throttle: 1, steer: 0 };
+  room.message(a, { ...command, seq: 1, tick: 0, reset: true });
+  room.message(a, { ...command, seq: 2, tick: 1 });
+  room.message(a, { ...command, seq: 3, tick: 4 });
+  room.tick();
+  assert.equal(a.seq, 2);
+  assert.equal(room.sim.karts[0].resetCount, 1);
+  room.disconnect(a);
+  room.join("Dave", a.token, () => {});
+  for (let i = 0; i < 5; i++) room.tick();
+  assert.equal(a.seq, 2);
+  assert.equal(a.input.throttle, 0);
+  room.destroy();
+});

@@ -81,6 +81,7 @@ export class Room {
       input: idle(),
       lastInput: 0,
       seq: -1,
+      pending: [],
       absent: 0,
       dnf: false,
       points: 0,
@@ -96,6 +97,7 @@ export class Room {
     this.broadcast();
   }
   disconnect(m, leave = false) {
+    m.pending.length = 0;
     m.connected = false;
     m.input = idle();
     m.ready = false;
@@ -149,6 +151,7 @@ export class Room {
       p.dnf = false;
       p.input = idle();
       p.seq = -1;
+      p.pending.length = 0;
       p.absent = 0;
     });
     this.phase = "countdown";
@@ -242,13 +245,11 @@ export class Room {
       (this.phase === "racing" || this.phase === "countdown") &&
       !m.dnf
     ) {
-      if (!Number.isSafeInteger(data.seq) || data.seq <= m.seq) return;
+      if (!Number.isSafeInteger(data.seq) || data.seq <= (m.pending.at(-1)?.seq ?? m.seq)) return;
       const t = data.throttle,
         s = data.steer;
       if (!Number.isFinite(t) || !Number.isFinite(s)) return;
-      m.seq = data.seq;
-      m.lastInput = this.age;
-      m.input = {
+      const input = {
         throttle: Math.max(-0.65, Math.min(1, t)),
         steer: Math.max(-1, Math.min(1, s)),
         drift: data.drift === true,
@@ -257,8 +258,27 @@ export class Room {
           ? Math.max(0, Math.min(GEARS, data.gear))
           : 0,
       };
-      if (data.reset === true && this.phase === "racing")
-        this.sim.resetKart(this.sim.karts[m.kart]);
+      const reset = data.reset === true && this.phase === "racing";
+      if (this.phase === "racing" && Number.isSafeInteger(data.tick)) {
+        // A packet burst can contain several distinct steering steps. Keep
+        // one per future tick, bounded even for untrusted client clocks.
+        const next = Math.round(this.sim.time * 60) + 1;
+        const tick = Math.max(next, Math.min(next + 14, data.tick));
+        const last = m.pending.at(-1);
+        if (last && tick < last.tick) return;
+        const replaced = last?.tick === tick ? m.pending.pop() : undefined;
+        m.pending.push({
+          tick, seq: data.seq, input,
+          reset: reset || !!replaced?.reset,
+        });
+      } else {
+        // Grid revs and clients without tick scheduling.
+        m.pending.length = 0;
+        m.seq = data.seq;
+        m.lastInput = this.age;
+        m.input = input;
+        if (reset) this.sim.resetKart(this.sim.karts[m.kart]);
+      }
     }
   }
   tick(dt = 1 / 60) {
@@ -288,6 +308,16 @@ export class Room {
         this.sim?.launch();
       }
     } else if (this.phase === "racing") {
+      const next = Math.round(this.sim.time * 60) + 1;
+      for (const m of this.members) {
+        const command = m.pending[0];
+        if (!command || command.tick > next) continue;
+        m.pending.shift();
+        m.seq = command.seq;
+        m.lastInput = this.age;
+        m.input = command.input;
+        if (command.reset) this.sim.resetKart(this.sim.karts[m.kart]);
+      }
       const inputs = new Map(
         this.members.map((m) => [
           m.kart,
@@ -371,6 +401,8 @@ export class Room {
       countdown: this.countdown,
       raceId: this.raceId,
       time: this.sim?.time || 0,
+      tick: Math.round((this.sim?.time || 0) * 60),
+      sentAt: performance.now(),
       finishRemaining: Number.isFinite(this.endAt)
         ? Math.max(0, this.endAt - (this.sim?.time || 0))
         : null,
@@ -411,6 +443,7 @@ export class Room {
           lapTimes: k.lapTimes,
           lapStartedAt: k.lapStartedAt,
           resetRemaining: k.resetRemaining,
+          resetCount: k.resetCount,
           respawnGrace: k.respawnGrace,
           draft: k.draft,
           boost: round(k.boost, 1000),

@@ -1,5 +1,6 @@
 import Phaser from "phaser";
 import Matter from "matter-js";
+import { FlyoverClock, Prediction, RaceStats, RemoteCars } from "./raceTiming";
 import {
   OnlineClient,
   invitedRoom,
@@ -255,10 +256,6 @@ const noResults: RaceResults = {
 // announced (online positions can flicker for a frame), and how long a
 // callout or position arrow stays up.
 const CALLOUT = { settle: 0.6, show: 3, arrow: 2.5 };
-// Online smoothing: how many unacknowledged local steps to replay on each
-// server snapshot (20 steps covers ~330 ms of round-trip time), and how
-// quickly a correction is blended away.
-const MAX_REPLAY_STEPS = 20;
 const SMOOTHING_MS = 150;
 /** A quiet tyre squeal as the tyres load up in a long hard turn, so the
  * player hears the rear is about to go before it does (sound only: skid
@@ -365,9 +362,13 @@ class Race extends Phaser.Scene {
   roomState?: RoomState;
   playerId = 0;
   networkRaceId = -1;
-  sendElapsed = 0;
+  prediction = new Prediction();
+  remoteCars = new RemoteCars();
+  flyoverClock = new FlyoverClock();
+  visualCountdown = 0;
+  replaying = false;
+  stats?: RaceStats;
   pendingReset = false;
-  inputLog: { seq: number; input: Input }[] = [];
   smoothing = Array.from({ length: MAX_KARTS }, () => ({ x: 0, y: 0, a: 0 }));
   /** The online race whose podium we have already shown. */
   podiumRaceId = -1;
@@ -817,7 +818,7 @@ class Race extends Phaser.Scene {
   flyoverAt() {
     if (this.state !== "countdown" && this.state !== "pause") return null;
     if (this.skippedFlyover === this.sim) return null;
-    const left = this.countdown - (this.online ? 0 : 0.6) - COUNTDOWN;
+    const left = (this.online ? this.visualCountdown : this.countdown - 0.6) - COUNTDOWN;
     return left > 0 ? Phaser.Math.Clamp(1 - left / INTRO, 0, 1) : null;
   }
   /** Places the camera for the flyover: zoomed out over a stretch of track
@@ -1761,6 +1762,7 @@ class Race extends Phaser.Scene {
       (state) => this.receiveRoom(state),
       (message) => {
         this.networkMessage = message;
+        if (!online.connected) this.prediction = new Prediction();
         const status = this.joining?.status ?? this.roomLobby?.status;
         if (status) status.textContent = message;
       },
@@ -1789,7 +1791,8 @@ class Race extends Phaser.Scene {
     this.roomState = undefined;
     this.roomLobby = undefined;
     this.playerId = 0;
-    this.inputLog = [];
+    this.stats?.close();
+    this.stats = undefined;
     this.clearSmoothing();
     this.input.keyboard!.enabled = true;
     this.networkMessage = "";
@@ -1800,6 +1803,11 @@ class Race extends Phaser.Scene {
   }
   receiveRoom(state: RoomState) {
     if (!this.online) return;
+    const previousPhase = this.roomState?.phase;
+    if (state.phase === "racing" && previousPhase === "racing" &&
+        state.raceId === this.networkRaceId && state.time < this.roomState!.time)
+      return;
+    const now = performance.now();
     this.roomState = state;
     this.dressKarts(this.roomCars(state));
     const me = state.members.find((m) => m.id === this.online!.id);
@@ -1838,7 +1846,9 @@ class Race extends Phaser.Scene {
     this.joining = undefined;
     this.input.keyboard!.enabled = true;
     this.playerId = me.kart;
-    if (this.networkRaceId !== state.raceId) {
+    this.online.seq = Math.max(this.online.seq, me.seq + 1);
+    const newRace = this.networkRaceId !== state.raceId;
+    if (newRace) {
       this.sim.destroy();
       this.sim = new Simulation(
         state.karts.length,
@@ -1864,7 +1874,11 @@ class Race extends Phaser.Scene {
       audio.shuffleEngines();
       this.fitCamera();
       this.skipFlyover = false;
-      this.inputLog = [];
+      this.prediction = new Prediction();
+      this.pendingReset = false;
+      this.remoteCars = new RemoteCars();
+      if (new URLSearchParams(location.search).get("perf") === "1")
+        this.stats ??= new RaceStats();
       this.clearSmoothing();
     }
     // Where each kart is drawn right now, so the correction below can be
@@ -1872,21 +1886,32 @@ class Race extends Phaser.Scene {
     const drawn = this.sim.karts.map((k, i) => {
       const p = this.pose(k);
       return {
+        resetCount: k.resetCount,
         x: p.x + this.smoothing[i].x,
         y: p.y + this.smoothing[i].y,
         a: p.a + this.smoothing[i].a,
       };
     });
+    const localTick = Math.round(this.sim.time * 60);
     this.sim.time = state.time;
+    if (state.phase === "countdown") {
+      this.flyoverClock.sync(now, state.countdown, newRace);
+      this.visualCountdown = this.flyoverClock.remaining(now);
+    } else {
+      this.visualCountdown = 0;
+      if (state.phase === "racing") this.remoteCars.push(state, now);
+    }
     this.countdown = state.countdown;
     for (const remote of state.karts) {
       const k = this.sim.karts[remote.id];
-      Matter.Body.setStatic(k.body, remote.resetRemaining > 0);
+      if (k.body.isStatic !== (remote.resetRemaining > 0))
+        Matter.Body.setStatic(k.body, remote.resetRemaining > 0);
+      k.resetCount = remote.resetCount ?? 0;
       Matter.Body.setPosition(k.body, { x: remote.x, y: remote.y });
       Matter.Body.setVelocity(k.body, { x: remote.vx, y: remote.vy });
       Matter.Body.setAngle(k.body, remote.angle);
       Matter.Body.setAngularVelocity(k.body, remote.angular);
-      k.previousPosition = { x: remote.x, y: remote.y };
+      k.previousPosition = { x: remote.x - remote.vx, y: remote.y - remote.vy };
       for (const key of [
         "grip",
         "lap",
@@ -1919,29 +1944,38 @@ class Race extends Phaser.Scene {
         !member?.connected ||
         !!member?.dnf;
     }
-    // Client-side prediction: the snapshot is a little old by the time it
-    // arrives. Re-run the local inputs the server had not processed yet so
-    // our own kart stays where we steered it instead of rubber-banding.
-    this.inputLog = this.inputLog.filter((entry) => entry.seq > me.seq);
-    if (
-      state.phase === "racing" &&
-      this.state === "race" &&
-      this.online.connected
-    )
-      for (const entry of this.inputLog.slice(-MAX_REPLAY_STEPS))
-        this.stepOnline(entry.input);
+    if (state.phase === "racing" && this.online.connected) {
+      this.replaying = true;
+      this.prediction.replay(state, me.seq, localTick, this.online.latency,
+        state.karts[me.kart].input, (input, reset) => {
+          if (reset) this.sim.resetKart(this.sim.karts[me.kart]);
+          this.stepOnline(input);
+        });
+      this.replaying = false;
+    }
     this.sim.karts.forEach((k, i) => {
       const s = this.smoothing[i],
         d = drawn[i],
         p = this.pose(k);
-      s.x = d.x - p.x;
-      s.y = d.y - p.y;
+      const dx = d.x - s.x - p.x, dy = d.y - s.y - p.y;
+      const error = Math.hypot(dx, dy);
+      if (i === this.playerId) this.stats?.snapshot(now, state.sentAt, error);
+      if (newRace || previousPhase !== state.phase || k.resetCount !== d.resetCount ||
+          error > 400 || Math.hypot(d.x - p.x, d.y - p.y) > 400) {
+        s.x = s.y = s.a = 0;
+        return;
+      }
+      // Ignore subpixel rounding noise. Preserve the current drawn pose
+      // across meaningful corrections, including late collision results.
+      if (error > 0.05) {
+        s.x = d.x - p.x;
+        s.y = d.y - p.y;
+      }
       s.a = Phaser.Math.Angle.Wrap(d.a - p.a);
-      // Resets and big desyncs teleport rather than slide across the map.
-      if (Math.hypot(s.x, s.y) > 120) s.x = s.y = s.a = 0;
     });
     if (state.phase === "podium") {
-      this.inputLog = [];
+      this.stats?.close();
+      this.stats = undefined;
       if (this.podiumRaceId !== state.raceId) {
         this.podiumRaceId = state.raceId;
         this.podium = state.results ?? noResults;
@@ -2390,6 +2424,9 @@ class Race extends Phaser.Scene {
   }
   update(_time: number, delta: number) {
     if (!this.sim) return;
+    if (this.stats) this.stats.frame(performance.now());
+    if (this.online && this.roomState?.phase === "countdown")
+      this.visualCountdown = this.flyoverClock.remaining(performance.now());
     // Music in the menus only; a cheering crowd over the pre-race flyover.
     const racingState =
       this.state === "countdown" ||
@@ -2446,7 +2483,7 @@ class Race extends Phaser.Scene {
         this.flyoverAt() !== null
           ? ""
           : this.online
-            ? String(Math.max(1, Math.ceil(this.countdown)))
+            ? String(Phaser.Math.Clamp(Math.ceil(this.visualCountdown), 1, COUNTDOWN))
             : this.countdown > 0.6
               ? String(Math.ceil(this.countdown - 0.6))
               : "GO!";
@@ -2496,9 +2533,10 @@ class Race extends Phaser.Scene {
     this.wasCounting = this.state === "countdown";
     // Online races keep running (with our kart idle) while the pit menu is open.
     const onlineRunning =
-      !!this.online && (this.state === "race" || this.state === "pause");
+      this.roomState?.phase === "racing" && (this.state === "race" || this.state === "pause");
     if (this.state === "race" || onlineRunning) {
-      this.accumulator += Math.min(delta, 100);
+      const rate = this.online ? this.prediction.rate : 1;
+      this.accumulator += Math.min(delta, 100) * rate;
       const down = (...ks: string[]) => ks.some((k) => this.keys[k].isDown);
       if (this.state === "race")
         this.wantGear = Phaser.Math.Clamp(
@@ -2518,13 +2556,18 @@ class Race extends Phaser.Scene {
           : { throttle: 0, steer: 0, drift: false };
       while (this.accumulator >= 1000 / 60) {
         if (this.online) {
-          // Send every physics step so the server sees input changes within
-          // one tick, and log it for replay when the next snapshot arrives.
+          // Apply controls now and schedule the same step on the server.
           if (this.online.connected) {
-            const seq = this.online.input(input, this.pendingReset);
+            const tick = Math.round(this.sim.time * 60) + 1;
+            const reset = this.pendingReset;
+            const seq = this.online.input(input, reset, tick);
             this.pendingReset = false;
-            this.inputLog.push({ seq, input });
-            if (this.inputLog.length > 120) this.inputLog.shift();
+            this.prediction.record({ tick, seq, input, reset });
+            if (reset && this.roomState?.tick !== undefined) {
+              this.sim.resetKart(this.sim.karts[this.playerId]);
+              const offset = this.smoothing[this.playerId];
+              offset.x = offset.y = offset.a = 0;
+            }
             this.stepOnline(input);
           }
         } else this.sim.step(input);
@@ -2586,7 +2629,7 @@ class Race extends Phaser.Scene {
       this.tyreSmoke = [];
       this.specks = [];
       Matter.Events.on(this.sim.engine, "collisionStart", (event) => {
-        if (this.state !== "race") return;
+        if (this.state !== "race" || this.replaying) return;
         const mine = `kart-${this.playerId}`;
         for (const pair of event.pairs) {
           const one = pair.bodyA.parent,
@@ -2642,6 +2685,8 @@ class Race extends Phaser.Scene {
     // glide to their corrected spot with no added steering lag.
     const fade = Math.exp(-Math.min(delta, 100) / SMOOTHING_MS);
     this.renderAlpha = Phaser.Math.Clamp(this.accumulator / (1000 / 60), 0, 1);
+    const buffered = this.roomState?.phase === "racing" && racingNow;
+    if (buffered) this.remoteCars.advance(performance.now());
     const drawnAt: { x: number; y: number; a: number }[] = [];
     const skidSample = this.state === "race" && this.sim.time !== this.lastSkidTime;
     const makeSmoke = skidSample && this.sim.time >= this.nextSmokeTime;
@@ -2663,6 +2708,17 @@ class Race extends Phaser.Scene {
         y: pose.y + smooth.y,
         a: pose.a + smooth.a,
       });
+      if (buffered && k.id !== this.playerId) {
+        const remote = this.remoteCars.pose(k.id);
+        if (remote) {
+          // Close to contact, bring the sprite back to its collision body.
+          const distance = Math.hypot(at.x - b.position.x, at.y - b.position.y);
+          const mix = Phaser.Math.Clamp((distance - 45) / 120, 0, 1);
+          at.x += (remote.x - at.x) * mix;
+          at.y += (remote.y - at.y) * mix;
+          at.a += Phaser.Math.Angle.Wrap(remote.a - at.a) * mix;
+        }
+      }
       const body = this.moveKart(k, at, lookDt);
       // Unrounded: SmoothPixels keeps the kart sharp between pixels.
       s.setPosition(body.x, body.y)
