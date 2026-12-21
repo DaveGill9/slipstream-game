@@ -1,5 +1,5 @@
 import Matter from "matter-js";
-import { angleDiff, defaultTrack, PAD, type Track } from "./track";
+import { angleDiff, defaultTrack, PAD, WALL_GAP, type Track } from "./track";
 import { drive, freshBot, type Skill } from "./bots";
 /**
  * Boosts. Driving over a pad gives `pad` seconds of boost. Holding a slide
@@ -61,13 +61,9 @@ export const CATCH_UP = {
  * Easy mode (a host option online), for people who do not play many games.
  * The walls stand at the edge of the road, in front of the sand, and work
  * like the guard rails in bowling: a kart that reaches one is pushed back
- * towards the road and turned to face along it, losing a little speed. Karts
- * are slower. (The client also turns the camera so the kart always drives up
- * the screen; see src/main.ts.)
+ * towards the road and turned to face along it, losing a little speed on contact.
  */
 export const EASY = {
-  /** Share of `tuning.topSpeed` (easy mode has no top end): 70 km/h. */
-  speed: 0.73,
   /** A kart is bounced when its body comes this close to the wall. */
   reach: 2,
   /** Sideways speed off the rail: this share of the speed it arrived with,
@@ -399,7 +395,7 @@ export class Simulation {
     public laps = LAPS,
     /** Give karts behind the leader a little help (see CATCH_UP). */
     public catchUp = false,
-    /** Guard rails and a lower top speed (see EASY). */
+    /** Guard rails at the road edge (see EASY). */
     public easy = false,
   ) {
     const { points, wallVertices, gridPosition } = track;
@@ -466,7 +462,7 @@ export class Simulation {
     k.segment = k.near.index;
   }
   resetKart(k: Kart) {
-    if (k.resetRemaining > 0 || k.finish) return;
+    if (k.resetRemaining > 0) return;
     const { atDistance, segmentAt } = this.track;
     this.locate(k, k.segment);
     const n = k.near;
@@ -575,11 +571,6 @@ export class Simulation {
       // Brief collision grace lets the recovering kart safely rejoin traffic.
       if (k.respawnGrace > 0)
         k.respawnGrace = Math.max(0, k.respawnGrace - 1 / 60);
-      const level = this.track.layer[k.segment];
-      b.collisionFilter.category = [KART, KART_UNDER, KART_OVER][level];
-      b.collisionFilter.mask =
-        (k.respawnGrace > 0 ? WALL | WALL_OVER | WALL_UNDER : 0xffffffff) &
-        ~[0, KART_OVER | WALL_OVER, KART_UNDER | WALL_UNDER][level];
       k.input = this.humans.has(k.id)
         ? (inputs?.get(k.id) ??
           (k.id === 0 ? player : { throttle: 0, steer: 0, drift: false }))
@@ -640,7 +631,6 @@ export class Simulation {
           : tuning.acceleration;
       const topSpeed =
         tuning.topSpeed *
-        (this.easy ? EASY.speed : 1) *
         (1 + CATCH_UP.topSpeed * k.help);
       // Smooth power taper limits engine speed without clamping impact momentum.
       const power =
@@ -648,7 +638,7 @@ export class Simulation {
             ? Math.max(
                 0,
                 1 - (ahead / topSpeed) ** 4,
-                (this.easy ? 0 : tuning.topEnd) *
+                tuning.topEnd *
                   (1 - (ahead / (topSpeed * tuning.topEndReach)) ** 4),
               ) *
               drive *
@@ -726,9 +716,10 @@ export class Simulation {
       const gate = gatePosition(k.nextGate, this.gateCount);
       const crossed =
         k.nextGate === 0
+          // The timing line spans the runoff on both sides of the paint.
           ? k.previousPosition.x < START.x &&
             b.position.x >= START.x &&
-            Math.abs(b.position.y - START.y) < ROAD / 2
+            Math.abs(b.position.y - START.y) <= ROAD / 2 + WALL_GAP
           : Math.hypot(b.position.x - gate.x, b.position.y - gate.y) < 85;
       if (!k.finish && crossed) {
         k.gates++;
@@ -740,6 +731,12 @@ export class Simulation {
           if (k.lap === this.laps && !k.finish) k.finish = this.time;
         }
       }
+      // Finishers can keep driving against the walls without blocking racers.
+      const level = this.track.layer[k.segment];
+      b.collisionFilter.category = [KART, KART_UNDER, KART_OVER][level];
+      b.collisionFilter.mask =
+        (k.finish || k.respawnGrace > 0 ? WALL | WALL_OVER | WALL_UNDER : 0xffffffff) &
+        ~[0, KART_OVER | WALL_OVER, KART_UNDER | WALL_UNDER][level];
       k.previousPosition = { ...b.position };
       if (!this.humans.has(k.id)) {
         k.stuck = Math.abs(forward) < 0.6 ? k.stuck + 1 / 60 : 0;
@@ -867,6 +864,7 @@ export class Simulation {
   /** Roughly how far a kart has raced, in px of track. It counts timing
    * gates, so reversing over the start line gains nothing. */
   progress(k: Kart) {
+    if (k.finish) return this.laps * this.track.totalLength;
     const spacing = this.track.totalLength / this.gateCount;
     const target = this.track.gatePosition(k.nextGate, this.gateCount);
     return (

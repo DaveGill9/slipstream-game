@@ -3,37 +3,38 @@
 // points (see award() in server/rooms.mjs).
 import { formatTime } from "./records";
 import type { RaceResults } from "./network";
-const element = <K extends keyof HTMLElementTagNameMap>(
-  tag: K,
-  className = "",
-  text = "",
-) => {
-  const node = document.createElement(tag);
-  if (className) node.className = className;
-  if (text) node.textContent = text;
-  return node;
-};
+import { element } from "./menu";
+import { celebration, racer } from "./podiumArt";
+
+function podiumSteps(rows: RaceResults["rows"], colors: string[], cup: boolean) {
+  const steps = element("div", "podium-steps");
+  steps.append(celebration());
+  for (const place of [2, 1, 3]) {
+    const row = rows[place - 1];
+    if (!row) continue;
+    const step = element("div", "podium-step");
+    step.dataset.place = String(place);
+    const block = element("div", "podium-block");
+    block.append(
+      element("b", "", String(place)),
+      element("span", "podium-name", row.name),
+      element("span", "", cup ? `${row.total} PTS` : formatTime(row.finish)),
+    );
+    step.append(racer(colors[row.kart] ?? "#edf0da", place, cup), block);
+    steps.append(step);
+  }
+  return steps;
+}
+
 /** The end of a cup: the winner, then everyone's final points. */
 export function championContent(
   results: RaceResults,
-  options: { me: number; colors: string[]; icon: (kart: number) => string },
+  options: { me: number; colors: string[] },
 ) {
   const root = element("div", "podium");
   // Most points wins; rows arrive in finishing order, which breaks ties.
   const standings = [...results.rows].sort((a, b) => b.total - a.total);
-  const winner = standings[0];
-  if (winner) {
-    const hero = element("div", "champion");
-    const icon = element("img");
-    icon.src = options.icon(winner.kart);
-    icon.alt = "";
-    hero.append(
-      icon,
-      element("strong", "", winner.name),
-      element("span", "", `${winner.total} POINTS`),
-    );
-    root.append(hero);
-  }
+  root.append(podiumSteps(standings, options.colors, true));
   const table = element("table", "podium-table");
   standings.forEach((row, place) => {
     const line = element("tr", row.kart === options.me ? "podium-me" : "");
@@ -61,33 +62,11 @@ export function podiumContent(
     /** What to show for a kart with no finish time. */
     unfinished: string;
     colors: string[];
-    /** Image URL of a kart's sprite. */
-    icon: (kart: number) => string;
   },
 ) {
   const root = element("div", "podium");
   const finishers = results.rows.filter((row) => row.finish > 0);
-  const steps = element("div", "podium-steps");
-  // Second, first, third: the winner stands in the middle.
-  for (const place of [1, 0, 2]) {
-    const row = finishers[place],
-      step = element("div", "podium-step");
-    step.dataset.place = String(place + 1);
-    if (row) {
-      const icon = element("img");
-      icon.src = options.icon(row.kart);
-      icon.alt = "";
-      step.append(element("span", "podium-name", row.name), icon);
-    } else step.append(element("span", "podium-name", "—"));
-    const block = element("div", "podium-block");
-    block.append(
-      element("b", "", String(place + 1)),
-      element("span", "", row ? formatTime(row.finish) : ""),
-    );
-    step.append(block);
-    steps.append(step);
-  }
-  root.append(steps);
+  if (finishers.length) root.append(podiumSteps(finishers, options.colors, false));
   const fastest = results.fastestLap;
   if (fastest) {
     const line = element("p", "podium-fastest");
@@ -116,8 +95,6 @@ export function podiumContent(
     const swatch = element("i");
     swatch.style.background = options.colors[row.kart] ?? "#edf0da";
     name.append(swatch, row.name);
-    if (fastest?.kart === row.kart)
-      name.append(element("small", "", "FASTEST LAP"));
     line.append(
       element("td", "", String(place + 1)),
       name,

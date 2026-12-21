@@ -587,7 +587,7 @@ test("holding a slide charges a drift boost that fires on release", () => {
   assert.equal(k.driftCharge, 0);
   s.destroy();
 });
-test("easy mode: walls stand at the road edge, guard rails steer a kart that never does, and top speed is 70 km/h", () => {
+test("easy mode: walls stand at the road edge, guard rails steer a kart that never does, at full speed", () => {
   for (const track of Object.values(tracks)) {
     // The rail's inner face is the edge of the road, not beyond the sand.
     const face = track.wallVertices(0, 1, 0)[0],
@@ -613,7 +613,7 @@ test("easy mode: walls stand at the road edge, guard rails steer a kart that nev
     }
     assert.ok(outside < 0, `${track.id}: the kart never leaves the road`);
     assert.ok(k.gates >= 24, `${track.id}: holding the throttle laps the track`);
-    assert.ok(top > 69 && top < 70.5, `${track.id}: top speed ${top}`);
+    assert.ok(top > 80, `${track.id}: top speed ${top}`);
     s.destroy();
   }
   // Without easy mode the same kart ends up in the sand.
@@ -626,4 +626,44 @@ test("easy mode: walls stand at the road edge, guard rails steer a kart that nev
   }
   assert.ok(outside > 0);
   s.destroy();
+});
+
+test("both runoff strips count a forward lap only after the ordered gates", () => {
+  for (const track of Object.values(tracks)) {
+    for (const side of [-1, 1]) {
+      const sim = new Simulation(1, new Set([0]), track);
+      const kart = sim.karts[0];
+      const { x, y } = track.START;
+      const cross = (offset, direction = 1) => {
+        const crossingY = y + side * (track.ROAD / 2 + offset);
+        kart.previousPosition = { x: x - direction, y: crossingY };
+        Matter.Body.setPosition(kart.body, { x: x + direction, y: crossingY });
+        sim.step(idle);
+      };
+      cross(10);
+      assert.equal(kart.lap, 0);
+      kart.nextGate = 0;
+      cross(10, -1);
+      cross(100);
+      assert.equal(kart.lap, 0);
+      cross(10);
+      assert.equal(kart.lap, 1, track.id);
+      sim.destroy();
+    }
+  }
+});
+
+test("guardrails use the same full-throttle power curve as standard driving", () => {
+  const peak = (easy) => {
+    const sim = new Simulation(1, new Set([0]), tracks.foundry, 3, false, easy);
+    const kart = sim.karts[0];
+    for (let i = 0; i < 600; i++) {
+      Matter.Body.setPosition(kart.body, tracks.foundry.START);
+      sim.step({ ...idle, throttle: 1 });
+    }
+    const speed = kart.body.speed;
+    sim.destroy();
+    return speed;
+  };
+  assert.equal(peak(true), peak(false));
 });

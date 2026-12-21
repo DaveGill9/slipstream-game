@@ -131,7 +131,7 @@ export class RemoteCars {
 }
 
 function coast(k: NetKart, ms: number): Pose {
-  const steps = k.finish || k.resetRemaining ? 0 : ms / STEP_MS;
+  const steps = k.resetRemaining ? 0 : ms / STEP_MS;
   return { x: k.x + k.vx * steps, y: k.y + k.vy * steps, a: k.angle + k.angular * steps };
 }
 

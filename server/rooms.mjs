@@ -42,7 +42,7 @@ export class Room {
     this.series = 0;
     this.round = 0;
     this.champion = "";
-    // Easy mode: guard rails and slower karts (see EASY).
+    // Easy mode: guard rails (see EASY).
     this.easy = false;
   }
   /** `car` is the car picked on the car screen (see src/cars.ts). */
@@ -329,7 +329,7 @@ export class Room {
       this.sim.step(idle(), inputs);
       for (const m of this.members) {
         const k = this.sim.karts[m.kart];
-        if (!m.connected || m.dnf || k.finish) {
+        if (!m.connected || m.dnf) {
           Matter.Body.setVelocity(k.body, { x: 0, y: 0 });
           k.body.isSensor = true;
         }

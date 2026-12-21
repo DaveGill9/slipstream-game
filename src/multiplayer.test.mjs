@@ -455,3 +455,35 @@ test("late controls preserve a reset and disconnect discards future inputs", () 
   assert.equal(a.input.throttle, 0);
   room.destroy();
 });
+
+test("finishers can drive without changing results or blocking other racers", () => {
+  const { room, a, b } = setup();
+  start(room, a, b);
+  const [winner, other] = room.sim.karts;
+  winner.lap = room.laps - 1;
+  winner.nextGate = 0;
+  const { x, y } = room.sim.track.START;
+  winner.previousPosition = { x: x - 1, y };
+  Matter.Body.setPosition(winner.body, { x: x + 1, y });
+  room.tick();
+  const finish = winner.finish;
+  assert.ok(finish > 0);
+  const gates = winner.gates;
+  for (let seq = 0; seq < 60; seq++) {
+    room.message(a, { type: "input", seq, throttle: 1, steer: 0 });
+    room.tick();
+  }
+  assert.equal(room.phase, "racing");
+  assert.ok(winner.body.position.x > x + 50);
+  assert.equal(winner.body.isSensor, false);
+  assert.equal(winner.body.collisionFilter.mask & other.body.collisionFilter.category, 0);
+  assert.ok(winner.body.collisionFilter.mask & 1, "retains wall contact");
+  assert.equal(winner.finish, finish);
+  assert.equal(winner.gates, gates);
+  assert.deepEqual(winner.lapTimes, [finish]);
+  assert.equal(room.snapshot().order[0], a.kart);
+  other.finish = room.sim.time;
+  room.tick();
+  assert.equal(room.results.rows[0].finish, finish);
+  room.destroy();
+});

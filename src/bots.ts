@@ -21,7 +21,6 @@ import {
   steeringMomentum,
   lateralGripLimit,
   steeringResponse,
-  EASY,
   BOOST,
   driftLevel,
   MAX_KARTS,
@@ -382,7 +381,7 @@ export const LEVELS: Record<
  * further back: they spend the race working their way through the field
  * (and arrive late to take on a player starting from pole), rather than
  * clearing off on lap one. */
-function style(id: number, easy: boolean, skill: Skill) {
+function style(id: number, skill: Skill) {
   const roll = (salt: number) => {
     const v = Math.sin(id * 12.9898 + salt * 78.233) * 43758.5453;
     return v - Math.floor(v);
@@ -396,7 +395,7 @@ function style(id: number, easy: boolean, skill: Skill) {
       low + (high - low) * r;
   return {
     /** Share of the planned corner speed it dares to carry. */
-    pace: between(level.pace, speed) * (easy ? 0.95 : 1),
+    pace: between(level.pace, speed),
     /** Share of top speed it uses on the straights, and of full throttle. */
     top: level.top,
     power: between(level.power, speed),
@@ -433,7 +432,7 @@ export const freshBot = (): BotState => ({
 /** One step of a computer kart's driving. */
 export function drive(sim: Simulation, k: Kart): Input {
   const line = racingLine(sim.track),
-    me = style(k.id, sim.easy, sim.botSkill),
+    me = style(k.id, sim.botSkill),
     ai = k.bot,
     b = k.body;
   const at = k.near.progress,
@@ -443,7 +442,7 @@ export function drive(sim: Simulation, k: Kart): Input {
     forward = b.velocity.x * heading.x + b.velocity.y * heading.y,
     speed = Math.hypot(b.velocity.x, b.velocity.y),
     mine = across(line, at, b.position),
-    fullTop = tuning.topSpeed * (sim.easy ? EASY.speed : 1),
+    fullTop = tuning.topSpeed,
     top = fullTop * me.top,
     speeds = plannedSpeeds(line, fullTop, sim.easy);
 

@@ -10,7 +10,8 @@ import {
 } from "./network";
 import { podiumContent, championContent } from "./podium";
 import { GameAudio } from "./audio";
-import { Menu, selector } from "./menu";
+import { Menu, selector, type Selector } from "./menu";
+import { trackMap } from "./trackMap";
 import {
   BODIES,
   BODY_COLOURS,
@@ -60,7 +61,6 @@ import {
   KART_TEXTURE,
   paintBody,
   paintFlame,
-  paintKart,
   paintKartShadow,
   paintWheel,
   TREAD_FRAMES,
@@ -127,7 +127,7 @@ interface Options {
   bots: number;
   /** Laps in a solo race (1 to MAX_LAPS). */
   laps: number;
-  /** Solo easy mode: guard rails, 70 km/h and a longer countdown. */
+  /** Solo guard rails. */
   easy: boolean;
   /** How hard the computer karts try in a solo race. */
   skill: Skill;
@@ -377,8 +377,14 @@ class Race extends Phaser.Scene {
   /** A cup's last race shows the race podium first, then the champion. */
   podiumStage: "race" | "champion" = "race";
   /** The parts of a cup podium that change as racers ready up. */
-  nextRace?: { status: HTMLElement; label: HTMLElement };
+  nextRace?: {
+    status: HTMLElement;
+    label: HTMLElement;
+    pick: Selector;
+    preview: HTMLCanvasElement;
+  };
   /** After finishing online: the kart the camera follows (-1 = our own). */
+  spectating = false;
   watching = -1;
   lastView = -1;
   /** Taps of A / D (or the arrows) not yet used to change who we watch. */
@@ -519,7 +525,7 @@ class Race extends Phaser.Scene {
       ),
     );
     this.keys = this.input.keyboard!.addKeys(
-      "W,A,S,D,UP,DOWN,LEFT,RIGHT,SPACE,R,ESC,ENTER,F2,M,V,G",
+      "W,A,S,D,UP,DOWN,LEFT,RIGHT,SPACE,R,T,ESC,ENTER,F2,M,V,G",
     ) as typeof this.keys;
     this.input.keyboard!.addCapture(["SPACE", "UP", "DOWN", "LEFT", "RIGHT"]);
     // Spectator camera: every tap counts, however short (see update()).
@@ -943,7 +949,7 @@ class Race extends Phaser.Scene {
   makeKarts() {
     const { width, height } = KART_TEXTURE;
     for (let i = 0; i < MAX_KARTS; i++)
-      for (const key of ["kart", "kart-body", "kart-body-lit", "kart-shadow"])
+      for (const key of ["kart-body", "kart-body-lit", "kart-shadow"])
         this.textures.createCanvas(`${key}-${i}`, width, height);
     // The wheels are the same on every car: one texture per tread frame.
     for (let frame = 0; frame < TREAD_FRAMES; frame++) {
@@ -998,7 +1004,7 @@ class Race extends Phaser.Scene {
   }
   /** Paints every kart slot whose car changed. The race draws each car as
    * a body (`kart-body-<i>`, or `kart-body-lit-<i>` while braking) over
-   * four wheels; `kart-<i>` is the whole car, for icons. */
+   * four wheels. */
   dressKarts(cars: Car[]) {
     cars.forEach((car, i) => {
       if (this.cars[i] && sameCar(this.cars[i], car)) return;
@@ -1011,7 +1017,6 @@ class Race extends Phaser.Scene {
         draw(tex.context);
         tex.refresh();
       };
-      paint(`kart-${i}`, (c) => paintKart(c, colour, design));
       paint(`kart-body-${i}`, (c) => paintBody(c, colour, design, 1, 1));
       paint(`kart-body-lit-${i}`, (c) =>
         paintBody(c, colour, design, 1, 1, true),
@@ -1354,6 +1359,7 @@ class Race extends Phaser.Scene {
         ["SPACE", "HOLD TO SLIDE,"],
         ["", "LET GO TO BOOST"],
         ["R", "RESET (+1.5s)"],
+        ["T", "SPECTATE / DRIVE"],
         ["Q / E", "GEAR DOWN / UP"],
         ["G", "AUTO / MANUAL"],
         ["V", "CAMERA VIEW"],
@@ -1465,7 +1471,6 @@ class Race extends Phaser.Scene {
         points: !!this.online,
         unfinished: this.online ? "DNF" : "RACING",
         colors: this.kartColours,
-        icon: (kart) => this.textures.getBase64(`kart-${kart}`),
       }),
       true,
     );
@@ -1476,20 +1481,15 @@ class Race extends Phaser.Scene {
         status = document.createElement("p");
       box.className = "podium-next";
       status.className = "room-hint";
-      if (this.roomState?.hostId === this.online.id) {
-        const row = document.createElement("label"),
-          select = document.createElement("select");
-        row.textContent = "NEXT TRACK";
-        for (const t of Object.values(tracks))
-          select.add(new Option(t.name, t.id));
-        select.value = this.roomState.track;
-        select.addEventListener("change", () =>
-          this.online?.send({ type: "track", track: select.value }),
-        );
-        row.append(select);
-        box.append(row);
-      }
-      box.append(status);
+      const preview = document.createElement("canvas");
+      const pick = selector(
+        "NEXT TRACK",
+        trackIds.map(id => ({ text: tracks[id].name })),
+        trackIds.indexOf(this.roomState!.track),
+        index => this.online?.send({ type: "track", track: trackIds[index] }),
+        { tick: () => menu.tick() },
+      );
+      box.append(preview, pick.root, status);
       board
         .add(box, true)
         .button("READY FOR NEXT RACE", () => this.podiumNext(), {
@@ -1498,7 +1498,7 @@ class Race extends Phaser.Scene {
         })
         .button("RETURN TO LOBBY", () => this.backToLobby());
       this.nextRace = {
-        status,
+        pick, preview, status,
         label: board.board.querySelector<HTMLElement>(
           "button.menu-button:not(.room-back) span",
         )!,
@@ -1508,7 +1508,7 @@ class Race extends Phaser.Scene {
       // Everyone goes back to the room on their own; leaving is done there.
       // The last race of a cup shows the champion first.
       board.button(
-        results.final ? "SEE THE CHAMPION" : "RETURN TO LOBBY",
+        results.final ? "CUP PODIUM" : "RETURN TO LOBBY",
         () => this.podiumNext(),
         { primary: true, key: "ENTER" },
       );
@@ -1538,7 +1538,7 @@ class Race extends Phaser.Scene {
     this.podiumStage = "champion";
     audio.finish();
     this.openMenu(
-      "CHAMPION",
+      "CUP PODIUM",
       `${this.podium.series} RACE CUP  /  ROOM ${this.online?.code ?? ""}`,
       "podium",
     )
@@ -1546,14 +1546,14 @@ class Race extends Phaser.Scene {
         championContent(this.podium, {
           me: this.playerId,
           colors: this.kartColours,
-          icon: (kart) => this.textures.getBase64(`kart-${kart}`),
         }),
         true,
       )
       .button("RETURN TO LOBBY", () => this.backToLobby(), {
         primary: true,
         key: "ENTER",
-      });
+      })
+      .focus();
   }
   /** A cup with races still to run: the podium leads to the next race. */
   cupContinues() {
@@ -1569,14 +1569,23 @@ class Race extends Phaser.Scene {
     const here = state.members.filter((m) => m.connected),
       waiting = here.filter((m) => !m.ready),
       me = state.members.find((m) => m.id === this.online?.id);
-    const next = `NEXT: ${tracks[state.track]?.name ?? ""}`;
+    const { pick, preview } = this.nextRace;
+    pick.lock(state.hostId !== this.online?.id);
+    if (preview.dataset.track !== state.track) {
+      pick.set(trackIds.indexOf(state.track));
+      const source = trackMap(tracks[state.track]);
+      preview.width = source.width;
+      preview.height = source.height;
+      preview.getContext("2d")!.drawImage(source, 0, 0);
+      preview.dataset.track = state.track;
+    }
     this.nextRace.label.textContent = me?.ready
       ? "READY - CLICK TO CANCEL"
       : "READY FOR NEXT RACE";
     this.nextRace.status.textContent =
       here.length < 2
         ? "The next race needs at least two racers."
-        : `${next}  /  ${here.length - waiting.length} OF ${here.length} READY${
+        : `${here.length - waiting.length} OF ${here.length} READY${
             waiting.length
               ? `  /  WAITING FOR ${waiting.map((m) => m.name).join(", ")}`
               : ""
@@ -1703,7 +1712,7 @@ class Race extends Phaser.Scene {
     for (const s of this.smoothing) s.x = s.y = s.a = 0;
   }
   // One online physics step, mirroring the server: our kart uses local
-  // input, other karts keep their last known input, and finished or absent
+  // input, other karts keep their last known input, and absent
   // karts are held still.
   stepOnline(input: Input) {
     const inputs = new Map(
@@ -1715,7 +1724,7 @@ class Race extends Phaser.Scene {
     this.sim.step(input, inputs);
     for (const k of this.sim.karts) {
       const member = this.roomState?.members.find((m) => m.kart === k.id);
-      if (k.finish || !member?.connected || member.dnf) {
+      if (!member?.connected || member.dnf) {
         Matter.Body.setVelocity(k.body, { x: 0, y: 0 });
         k.body.isSensor = true;
       }
@@ -1809,7 +1818,6 @@ class Race extends Phaser.Scene {
       return;
     const now = performance.now();
     this.roomState = state;
-    this.dressKarts(this.roomCars(state));
     const me = state.members.find((m) => m.id === this.online!.id);
     if (!me) return;
     // Still reading the podium: the lobby opens on RETURN TO LOBBY. (Not
@@ -1821,6 +1829,7 @@ class Race extends Phaser.Scene {
       !(this.nextRace && this.podiumStage === "race")
     )
       return;
+    this.dressKarts(this.roomCars(state));
     // On a cup podium the host may already have picked the next track; the
     // scene only changes once that race starts.
     // Behind the lobby the background fades to the host's circuit.
@@ -1859,6 +1868,7 @@ class Race extends Phaser.Scene {
         state.easy,
       );
       this.networkRaceId = state.raceId;
+      this.spectating = false;
       this.watching = -1;
       this.nextRace = undefined;
       this.accumulator = 0;
@@ -1940,7 +1950,6 @@ class Race extends Phaser.Scene {
       const member = state.members.find((m) => m.kart === k.id);
       k.body.isSensor =
         remote.resetRemaining > 0 ||
-        !!remote.finish ||
         !member?.connected ||
         !!member?.dnf;
     }
@@ -2460,9 +2469,14 @@ class Race extends Phaser.Scene {
       this.debugOn = !this.debugOn;
       this.showDebug();
     }
-    if (pressed("R") && this.state === "race") {
+    if (pressed("T") && this.state === "race" &&
+        this.roomState?.karts[this.playerId]?.finish) {
+      this.spectating = !this.spectating;
+      this.watchStep = 0;
+    }
+    if (pressed("R") && this.state === "race" && !this.spectating) {
       const me = this.sim.karts[this.playerId];
-      if (me && !me.resetRemaining && !me.finish) audio.reset();
+      if (me && !me.resetRemaining) audio.reset();
       // A reset puts the kart back in first.
       this.wantGear = 1;
       if (this.online) this.pendingReset = true;
@@ -2538,7 +2552,7 @@ class Race extends Phaser.Scene {
       const rate = this.online ? this.prediction.rate : 1;
       this.accumulator += Math.min(delta, 100) * rate;
       const down = (...ks: string[]) => ks.some((k) => this.keys[k].isDown);
-      if (this.state === "race")
+      if (this.state === "race" && !this.spectating)
         this.wantGear = Phaser.Math.Clamp(
           this.wantGear + this.gearStep,
           1,
@@ -2546,7 +2560,7 @@ class Race extends Phaser.Scene {
         );
       this.gearStep = 0;
       const input: Input =
-        this.state === "race"
+        this.state === "race" && !this.spectating
           ? {
               throttle: down("W", "UP") ? 1 : down("S", "DOWN") ? -0.65 : 0,
               steer: (down("D", "RIGHT") ? 1 : 0) - (down("A", "LEFT") ? 1 : 0),
@@ -2663,7 +2677,7 @@ class Race extends Phaser.Scene {
     }
     const onTrack = this.state === "race" || this.state === "countdown";
     audio.drive(
-      onTrack && !player.finish
+      onTrack && !this.spectating
         ? {
             kart: player.id,
             speed: Math.hypot(b.velocity.x, b.velocity.y) * 13,
@@ -2726,7 +2740,7 @@ class Race extends Phaser.Scene {
         // Karts on the bridge are drawn above its deck; the rest pass below.
         .setDepth(this.track.layer[k.segment] === LAYER.over ? 8 : 5)
         // Karts being reset are ghosted.
-        .setAlpha(k.resetRemaining > 0 || k.respawnGrace > 0 ? 0.45 : 1);
+        .setAlpha(k.resetRemaining > 0 || k.respawnGrace > 0 || (k.finish && k !== player) ? 0.45 : 1);
       const speed = Math.hypot(k.body.velocity.x, k.body.velocity.y);
       // The menu background gets speed lines and boost flames too.
       const showFx = this.state === "race" || attracting;
@@ -2768,7 +2782,7 @@ class Race extends Phaser.Scene {
         this.boostFrom[k.id] = this.sim.time;
         this.scorchDue[k.id] = this.state === "race" || this.state === "countdown";
       }
-      if (skidSample && !k.finish && !k.resetRemaining) {
+      if (skidSample && !k.resetRemaining) {
         if (this.scorchDue[k.id] && k.boost > 0) this.drawScorch(k, at);
         this.scorchDue[k.id] = false;
         const since = this.sim.time - (this.boostFrom[k.id] ?? -1e9);
@@ -2796,6 +2810,7 @@ class Race extends Phaser.Scene {
     if (attracting) {
       // runAttract() has placed the camera; the race HUD stays hidden and
       // is not redrawn.
+      this.spectating = false;
       this.watching = -1;
       hud.watch("");
       hud.tags([]);
@@ -2808,7 +2823,7 @@ class Race extends Phaser.Scene {
     // A / D or the arrow keys move on to the next racer.
     let view = player;
     const live =
-      this.online && player.finish && racingNow
+      this.spectating && racingNow
         ? this.sim.karts.filter((k) => {
             const m = this.roomState?.members.find((p) => p.kart === k.id);
             return !k.finish && !!m?.connected && !m.dnf;
@@ -2829,7 +2844,10 @@ class Race extends Phaser.Scene {
         i = (((i + this.watchStep) % live.length) + live.length) % live.length;
       view = live[i];
       this.watching = view.id;
-    } else this.watching = -1;
+    } else {
+      this.watching = -1;
+      this.spectating = false;
+    }
     this.watchStep = 0;
     hud.watch(
       this.watching < 0
@@ -2943,7 +2961,7 @@ class Race extends Phaser.Scene {
     };
     const heard = onTrack
         ? this.sim.karts.flatMap((k) =>
-            k.id === this.playerId || k.finish || k.resetRemaining
+            k.id === this.playerId || k.resetRemaining
               ? []
               : [
                   {
@@ -3007,20 +3025,20 @@ class Race extends Phaser.Scene {
       racing && this.sim.time < this.notes.arrowUntil ? this.notes.arrow : 0,
     );
     const finishIn = this.roomState?.finishRemaining;
+    const finished = this.roomState?.karts[this.playerId]?.finish;
+    const action = this.spectating ? "T TO DRIVE" : "T TO SPECTATE";
     hud.set({
       network: this.online
         ? this.networkMessage ||
           (this.state === "results"
             ? ""
-            : player.finish
-              ? this.watching < 0
-                ? "FINISHED - WAITING FOR THE PODIUM"
-                : `FINISHED${typeof finishIn === "number" ? " / RACE ENDS IN " + Math.ceil(finishIn) + "s" : ""}`
+            : finished
+              ? `FINISHED / ${action}${typeof finishIn === "number" ? " / " + Math.ceil(finishIn) + "s" : ""}`
               : `ROOM ${this.online.code} / ${this.online.latency}ms${typeof finishIn === "number" ? " / FINISH IN " + Math.ceil(finishIn) + "s" : ""}`)
         : "",
       position: `P${pos}/${this.sim.karts.length}`,
       lap: `LAP ${Math.min(this.sim.laps, player.lap + 1)}/${this.sim.laps}`,
-      time: formatTime(this.sim.time),
+      time: formatTime(finished || this.sim.time),
       track: this.track.name,
       lapTime: formatTime(
         player.finish
