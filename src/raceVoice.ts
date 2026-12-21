@@ -6,9 +6,9 @@
  */
 export const raceLines = {
   welcome: { channel: "pa", once: true, lines: [
-    "Ladies and gentlemen, the grid is set! Drivers, get ready to race!",
-    "Welcome, race fans! Engines are warm, and we're moments from the start!",
-    "The cars are lined up, the crowd's on its feet. Let's go racing!",
+    "The grid is set! Drivers, get ready to race!",
+    "Welcome, race fans! We're moments from the start!",
+    "The cars are lined up. Let's go racing!",
   ] },
   lead: { channel: "pa", once: false, lines: [
     "Oh, what a move! Down the inside, and we have a brand new race leader!",
