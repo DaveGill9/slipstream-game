@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { DrivingCoach } from "./raceVoice.ts";
+import { DrivingCoach, pickTake } from "./raceVoice.ts";
 
 test("kart and wall warnings count separate impacts of their own kind", () => {
   const coach = new DrivingCoach();
@@ -25,4 +25,13 @@ test("the off-track warning needs a sustained excursion and fires once per excur
   assert.equal(coach.track(false, 4.1), undefined);
   assert.equal(coach.track(true, 5), undefined);
   assert.equal(coach.track(true, 6), "offTrack");
+});
+
+test("takes are picked without repeating the last one", () => {
+  assert.equal(pickTake(1, 0, () => 0.9), 0);
+  for (const r of [0, 0.4, 0.99]) {
+    assert.notEqual(pickTake(3, 1, () => r), 1);
+    assert.ok(pickTake(3, 1, () => r) < 3);
+  }
+  assert.equal(pickTake(3, -1, () => 0.99), 2);
 });
