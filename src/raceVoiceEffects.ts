@@ -46,11 +46,11 @@ export function playRaceVoiceClip(
   const high = filter(ctx, "highpass", radio ? 540 : 375);
   const presence = filter(ctx, "peaking", radio ? 1550 : 1100);
   presence.Q.value = radio ? 1.4 : 0.9;
-  presence.gain.value = radio ? 7 : 5;
+  presence.gain.value = radio ? 7 : 3.5;
   const saturate = ctx.createWaveShaper();
   saturate.curve = saturation;
   saturate.oversample = "2x";
-  const low = filter(ctx, "lowpass", radio ? 2400 : 3500);
+  const low = filter(ctx, "lowpass", radio ? 2400 : 3000);
   const compressor = ctx.createDynamicsCompressor();
   compressor.threshold.value = -18;
   compressor.knee.value = 9;
@@ -63,7 +63,7 @@ export function playRaceVoiceClip(
     .connect(compressor).connect(output).connect(destination);
 
   const start = ctx.currentTime + (radio ? 0.06 : 0);
-  const tail = radio ? 0.08 : 0.34;
+  const tail = radio ? 0.08 : 0.36;
   let hiss: AudioBufferSourceNode | undefined;
   if (radio) {
     hiss = radioSquelch(ctx, output, start, start + clip.duration);
@@ -72,9 +72,9 @@ export function playRaceVoiceClip(
     const distant = filter(ctx, "lowpass", 2150);
     compressor.connect(distant);
     for (const [seconds, side, level] of [
-      [0.105, -0.75, 0.48],
-      [0.19, 0.75, 0.31],
-      [0.29, -0.35, 0.13],
+      [0.105, -0.75, 0.58],
+      [0.19, 0.75, 0.4],
+      [0.29, -0.35, 0.2],
     ]) {
       const delay = ctx.createDelay();
       delay.delayTime.value = seconds;

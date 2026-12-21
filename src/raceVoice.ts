@@ -2,7 +2,7 @@
  * Every race call, its channel and the script of each recorded take.
  * Take n of a cue is `assets/sounds/race-voices/<cue>-<n>.mp3` (n from 1).
  * `once`: at most one take a race; the others may come back after
- * `REPEAT_GAP` seconds, never the same take twice in a row.
+ * `VOICE_TIMING.repeat` seconds, never the same take twice in a row.
  */
 export const raceLines = {
   welcome: { channel: "pa", once: true, lines: [
@@ -52,9 +52,6 @@ export const raceLines = {
   ] },
 } as const;
 
-/** Seconds before a repeatable call may be heard again. */
-export const REPEAT_GAP = 25;
-
 /** Pick a take index from `count`, avoiding `last` when there is a choice. */
 export function pickTake(count: number, last = -1, random = Math.random) {
   if (count <= 1) return 0;
@@ -64,25 +61,132 @@ export function pickTake(count: number, last = -1, random = Math.random) {
 }
 
 export type RaceLine = keyof typeof raceLines;
-type CollisionKind = "kart" | "wall";
+export type VoiceChannel = "pa" | "radio";
+
+/**
+ * Timing for the race voices, in seconds. The announcer and the engineer
+ * each keep their own timing. The engineer may talk over the announcer
+ * (who is ducked), and the announcer waits for the engineer to finish.
+ * - `repeat`: before the same call may be heard again.
+ * - `rest`: quiet on a channel after one of its lines.
+ * - `hold`: how long a call waits for its channel before it is dropped.
+ */
+export const VOICE_TIMING = {
+  repeat: 12,
+  rest: { pa: 1.5, radio: 1.5 },
+  hold: { pa: 5, radio: 4 },
+};
+/** Calls that cut in on their own channel at once. */
+const PRIORITY: ReadonlySet<RaceLine> = new Set(["final", "win", "finish"]);
+
+/** Decides when each race call is heard. Times are in seconds. */
+export class VoiceDirector {
+  /** When each channel stops talking, and when it may talk again. */
+  private talking = { pa: -Infinity, radio: -Infinity };
+  private free = { pa: -Infinity, radio: -Infinity };
+  private pending: Partial<Record<VoiceChannel, { cue: RaceLine; until: number }>> = {};
+  private spoken = new Map<RaceLine, { at: number; take: number }>();
+
+  reset() {
+    this.talking = { pa: -Infinity, radio: -Infinity };
+    this.free = { pa: -Infinity, radio: -Infinity };
+    this.pending = {};
+    this.spoken.clear();
+  }
+  /** Lines stopped early (pause, skipped flyover): free both channels. */
+  silence(now: number) {
+    this.pending = {};
+    for (const channel of ["pa", "radio"] as const) {
+      this.talking[channel] = Math.min(this.talking[channel], now);
+      this.free[channel] = Math.min(this.free[channel], now);
+    }
+  }
+  /** Ask for a call. False if it has had its turn (once a race, or too
+   * recently); otherwise it is due now or held until its channel is free. */
+  request(cue: RaceLine, now: number) {
+    const line = raceLines[cue], last = this.spoken.get(cue);
+    if (last && (line.once || now < last.at + VOICE_TIMING.repeat)) return false;
+    const channel = line.channel, waiting = this.pending[channel];
+    // A held priority call is not pushed aside by an ordinary one.
+    if (waiting && PRIORITY.has(waiting.cue) && !PRIORITY.has(cue)) return false;
+    this.pending[channel] = { cue, until: now + VOICE_TIMING.hold[channel] };
+    return true;
+  }
+  /** Calls to start now, at most one a channel; each is marked as heard
+   * once `started` is told how long its take runs. */
+  due(now: number) {
+    const ready: RaceLine[] = [];
+    for (const channel of ["radio", "pa"] as const) {
+      const waiting = this.pending[channel];
+      if (!waiting) continue;
+      if (now > waiting.until) {
+        delete this.pending[channel];
+        continue;
+      }
+      const priority = PRIORITY.has(waiting.cue);
+      const clear = now >= this.free[channel] &&
+        (channel === "radio" || now >= this.talking.radio);
+      if (!priority && !clear) continue;
+      delete this.pending[channel];
+      ready.push(waiting.cue);
+    }
+    return ready;
+  }
+  lastTake(cue: RaceLine) {
+    return this.spoken.get(cue)?.take ?? -1;
+  }
+  started(cue: RaceLine, take: number, now: number, duration: number) {
+    const channel = raceLines[cue].channel;
+    this.spoken.set(cue, { at: now, take });
+    this.talking[channel] = now + duration;
+    this.free[channel] = now + duration + VOICE_TIMING.rest[channel];
+  }
+  /** Whether a channel is talking (the announcer ducks under the radio). */
+  speaking(channel: VoiceChannel, now: number) {
+    return now < this.talking[channel];
+  }
+}
 const HIT_GAP = 0.65;
 const HIT_WINDOW = 8;
 const OFF_TRACK_TIME = 0.75;
+/** Kart contact: how long you must stay against another kart before the
+ * engineer speaks, and the break that ends one spell of contact. */
+const CONTACT_TIME = 1.2;
+const CONTACT_GAP = 0.35;
 
-/** Count separate impacts and sustained excursions, using race time. */
+/** Count separate wall impacts, and time sustained excursions and kart
+ * contact, using race time. */
 export class DrivingCoach {
-  private lastHit = { kart: -Infinity, wall: -Infinity };
+  private lastHit = -Infinity;
   private offSince?: number;
   private warnedThisExcursion = false;
+  private contactSince = -Infinity;
+  private lastContact = -Infinity;
+  private warnedThisContact = false;
 
-  hit(kind: CollisionKind, at: number, strength: number) {
+  /** A wall impact: the second separate one within `HIT_WINDOW`. */
+  hit(at: number, strength: number) {
     if (strength < 0.24) return;
-    const elapsed = at - this.lastHit[kind];
+    const elapsed = at - this.lastHit;
     if (elapsed < HIT_GAP) return;
-    this.lastHit[kind] = at;
+    this.lastHit = at;
     if (elapsed <= HIT_WINDOW) {
-      this.lastHit[kind] = -Infinity;
-      return kind;
+      this.lastHit = -Infinity;
+      return "wall" as const;
+    }
+  }
+
+  /** Each physics step your kart touches another: warns once it has
+   * leaned on them for `CONTACT_TIME`, once a spell of contact. */
+  contact(at: number) {
+    if (at - this.lastContact > CONTACT_GAP) {
+      this.contactSince = at;
+      this.warnedThisContact = false;
+    }
+    this.lastContact = at;
+    if (!this.warnedThisContact && at - this.contactSince >= CONTACT_TIME) {
+      this.warnedThisContact = true;
+      return "kart" as const;
     }
   }
 

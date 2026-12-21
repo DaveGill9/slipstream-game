@@ -1336,6 +1336,9 @@ class Race extends Phaser.Scene {
         (sfx) => audio.set({ sfx }),
         () => audio.beep(),
       )
+      .toggle("RACE VOICES", audio.settings.voices, (voices) =>
+        audio.set({ voices }),
+      )
       .toggle("MUTE ALL SOUND", audio.settings.muted, (muted) =>
         audio.set({ muted }),
       )
@@ -2489,6 +2492,7 @@ class Race extends Phaser.Scene {
     audio.music(!racingState);
     audio.crowd(racingState && this.flyoverAt() !== null);
     if (!racingState && this.state !== "results") audio.stopRaceVoice();
+    else audio.updateRaceVoice();
     const pressed = (k: string) => Phaser.Input.Keyboard.JustDown(this.keys[k]);
     // Enter, the arrows and Escape in the menus are handled by src/menu.ts.
     // V and G work in a race (the lobby has selectors for them).
@@ -2689,6 +2693,21 @@ class Race extends Phaser.Scene {
       this.nextSmokeTime = 0;
       this.tyreSmoke = [];
       this.specks = [];
+      // Leaning on another kart for a while earns a word from the engineer.
+      Matter.Events.on(this.sim.engine, "collisionActive", (event) => {
+        if (this.state !== "race" || this.replaying) return;
+        const mine = `kart-${this.playerId}`,
+          kart = this.sim.karts[this.playerId];
+        if (kart.finish || kart.resetRemaining || document.hidden) return;
+        for (const pair of event.pairs) {
+          const one = pair.bodyA.parent.label,
+            other = pair.bodyB.parent.label;
+          if (pair.isSensor || (one !== mine && other !== mine)) continue;
+          if (!one.startsWith("kart-") || !other.startsWith("kart-")) continue;
+          this.collisionAdvice ??= this.coach.contact(this.sim.time);
+          break;
+        }
+      });
       Matter.Events.on(this.sim.engine, "collisionStart", (event) => {
         if (this.state !== "race" || this.replaying) return;
         const mine = `kart-${this.playerId}`;
@@ -2707,8 +2726,9 @@ class Race extends Phaser.Scene {
           if (one.label === mine || other.label === mine) {
             audio.crash(strength, kind);
             const kart = this.sim.karts[this.playerId];
-            if (!kart.finish && !kart.resetRemaining && !document.hidden)
-              this.collisionAdvice ??= this.coach.hit(kind, this.sim.time, strength);
+            if (kind === "wall" && !kart.finish && !kart.resetRemaining &&
+                !document.hidden)
+              this.collisionAdvice ??= this.coach.hit(this.sim.time, strength);
             continue;
           }
           // Someone else's crash, heard from the middle of the screen.

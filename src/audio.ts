@@ -3,7 +3,7 @@
 // one crowd recording (CC BY, see assets/sounds/CREDITS.md) and sound effects
 // synthesised with the Web Audio API.
 import { makeApplause } from "./crowd";
-import { pickTake, raceLines, REPEAT_GAP, type RaceLine } from "./raceVoice";
+import { pickTake, raceLines, type RaceLine, type VoiceChannel, VoiceDirector } from "./raceVoice";
 import { playRaceVoiceClip } from "./raceVoiceEffects";
 
 const raceVoiceUrls = import.meta.glob<string>(
@@ -34,6 +34,8 @@ export interface AudioSettings {
   music: number;
   sfx: number;
   muted: boolean;
+  /** The announcer and race engineer. */
+  voices: boolean;
 }
 export interface DriveState {
   /** Speed in km/h, as on the HUD. */
@@ -269,18 +271,24 @@ type ToneOptions = {
  * `cheerFrom` seconds in to peak early in the 6 s flyover. */
 const CROWD_VOLUME = { cheer: 0.3, applause: 0.18 };
 const CROWD_CHEER = { cheerFrom: 3 };
+/** Race voice levels: the announcer is a PA across the circuit, the
+ * engineer a radio in your ear. `duck`: the announcer's share while the
+ * engineer talks over him. */
+const VOICE_LEVEL = { pa: 0.5, radio: 0.75, duck: 0.35 };
 export class GameAudio {
-  settings: AudioSettings = { music: 0.5, sfx: 0.7, muted: false };
+  settings: AudioSettings = { music: 0.5, sfx: 0.7, muted: false, voices: true };
   private ctx?: AudioContext;
   private master!: GainNode;
   private musicGain!: GainNode;
   private sfxGain!: GainNode;
   /** Each call's takes, by take number (a missing file leaves a hole). */
   private raceClips = new Map<RaceLine, AudioBuffer[]>();
-  /** When each call was last heard this race, and which take. */
-  private spoken = new Map<RaceLine, { at: number; take: number }>();
-  private voiceUntil = 0;
-  private stopVoice?: () => void;
+  /** When each race call is heard; the announcer and engineer apart. */
+  private director = new VoiceDirector();
+  /** The voices' own level (the VOICES setting) and each channel's bus. */
+  private voiceGain!: GainNode;
+  private voiceBus!: Record<VoiceChannel, GainNode>;
+  private stopVoice: Partial<Record<VoiceChannel, () => void>> = {};
   private engine!: EngineSound;
   private tyres!: TyreSound;
   private noise!: AudioBuffer;
@@ -304,7 +312,8 @@ export class GameAudio {
       for (const key of ["music", "sfx"] as const)
         if (typeof saved[key] === "number")
           this.settings[key] = Math.max(0, Math.min(1, saved[key]));
-      if (typeof saved.muted === "boolean") this.settings.muted = saved.muted;
+      for (const key of ["muted", "voices"] as const)
+        if (typeof saved[key] === "boolean") this.settings[key] = saved[key];
     } catch {
       /* Storage may be disabled. */
     }
@@ -339,6 +348,8 @@ export class GameAudio {
       0.02,
     );
     this.sfxGain.gain.setTargetAtTime(this.settings.sfx ** 2, t, 0.02);
+    this.voiceGain.gain.setTargetAtTime(this.settings.voices ? 1 : 0, t, 0.02);
+    if (!this.settings.voices) this.stopRaceVoice();
   }
   private unlock() {
     if (this.ctx) {
@@ -362,6 +373,13 @@ export class GameAudio {
     this.musicGain = gain(0, this.master);
     this.musicFade = gain(this.musicWanted ? 1 : 0, this.musicGain);
     this.sfxGain = gain(0, this.master);
+    // Voices sit under the effects slider. The announcer is a distant PA,
+    // quieter than the engineer in your ear.
+    this.voiceGain = gain(0, this.sfxGain);
+    this.voiceBus = {
+      pa: gain(VOICE_LEVEL.pa, this.voiceGain),
+      radio: gain(VOICE_LEVEL.radio, this.voiceGain),
+    };
     this.apply();
     // Build the crowd for the flyover now, while the menus are up.
     setTimeout(() => this.prepareCrowd(), 1500);
@@ -455,48 +473,62 @@ export class GameAudio {
   }
   resetRaceVoice() {
     this.stopRaceVoice();
-    this.spoken.clear();
-    this.voiceUntil = 0;
+    this.director.reset();
   }
   stopRaceVoice() {
-    this.stopVoice?.();
+    for (const stop of Object.values(this.stopVoice)) stop?.();
+    if (this.ctx) this.director.silence(this.ctx.currentTime);
   }
+  private voicesOn() {
+    const ctx = this.ctx;
+    return !!ctx && ctx.state === "running" && !document.hidden &&
+      !this.settings.muted && !!this.settings.sfx && this.settings.voices;
+  }
+  /** Ask for a race call. It plays now, or waits a moment for its channel
+   * (`VOICE_TIMING`). False if it will not be heard. */
   raceVoice(cue: RaceLine) {
-    const ctx = this.ctx, line = raceLines[cue];
+    if (!this.voicesOn() || !this.raceClips.get(cue)?.some(Boolean)) return false;
+    if (!this.director.request(cue, this.ctx!.currentTime)) return false;
+    this.updateRaceVoice();
+    return true;
+  }
+  /** Each frame in a race: start held calls and duck the announcer while
+   * the engineer talks. */
+  updateRaceVoice() {
+    const ctx = this.ctx;
+    if (!ctx || !this.voicesOn()) return;
+    const now = ctx.currentTime;
+    for (const cue of this.director.due(now)) this.playRaceVoice(cue, now);
+    this.voiceBus.pa.gain.setTargetAtTime(
+      VOICE_LEVEL.pa * (this.director.speaking("radio", now) ? VOICE_LEVEL.duck : 1),
+      now, 0.08);
+  }
+  private playRaceVoice(cue: RaceLine, now: number) {
+    const ctx = this.ctx!, channel = raceLines[cue].channel;
     const loaded = (this.raceClips.get(cue) ?? [])
       .flatMap((clip, take) => (clip ? [take] : []));
-    if (!ctx || ctx.state !== "running" || !loaded.length || document.hidden ||
-        this.settings.muted || !this.settings.sfx)
-      return false;
-    const now = ctx.currentTime, last = this.spoken.get(cue);
-    if (last && (line.once || now < last.at + REPEAT_GAP)) return false;
-    const priority = cue === "final" || cue === "win" || cue === "finish";
-    if (!priority && now < this.voiceUntil) return false;
-    const take = loaded[pickTake(loaded.length, last ? loaded.indexOf(last.take) : -1)];
+    if (!loaded.length) return;
+    const take = loaded[pickTake(loaded.length, loaded.indexOf(this.director.lastTake(cue)))];
     const clip = this.raceClips.get(cue)![take];
-    this.stopRaceVoice();
-    this.spoken.set(cue, { at: now, take });
-    const correction = cue === "wall" || cue === "kart" || cue === "offTrack";
-    this.voiceUntil = now + clip.duration + (correction ? 18 : 8);
-
+    this.stopVoice[channel]?.();
     const { source, output, hiss, tail } =
-      playRaceVoiceClip(ctx, clip, line.channel, this.sfxGain);
+      playRaceVoiceClip(ctx, clip, channel, this.voiceBus[channel]);
+    this.director.started(cue, take, now, clip.duration + tail);
     const stop = () => {
-      this.stopVoice = undefined;
+      if (this.stopVoice[channel] === stop) this.stopVoice[channel] = undefined;
       source.stop();
       hiss?.stop();
       output.disconnect();
     };
-    this.stopVoice = stop;
+    this.stopVoice[channel] = stop;
     // Let the reflections or squelch finish after the recording stops.
     source.onended = () => {
       setTimeout(() => {
-        if (this.stopVoice !== stop) return;
-        this.stopVoice = undefined;
+        if (this.stopVoice[channel] !== stop) return;
+        this.stopVoice[channel] = undefined;
         output.disconnect();
       }, tail * 1000);
     };
-    return true;
   }
   /** Whoosh when a boost starts (`level` scales it, `pan` places it). */
   boost(level = 1, pan = 0) {
