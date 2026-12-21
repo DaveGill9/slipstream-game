@@ -30,10 +30,10 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Run tests
-        run: npm test
+      - name: Check invite links and HTTP serving
+        run: node --import tsx --test src/invite.test.mjs src/static.test.mjs
 
-      - name: Build the browser game and multiplayer server
+      - name: Type-check and build the game and server
         run: npm run build
 
       - name: Package the build

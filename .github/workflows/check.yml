@@ -10,11 +10,13 @@ jobs:
   game:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
         with:
-          node-version: 22
+          node-version: 24
           cache: npm
       - run: npm ci
-      - run: npm test
-      - run: npm run build
+      - name: Check invite links and HTTP serving
+        run: node --import tsx --test src/invite.test.mjs src/static.test.mjs
+      - name: Type-check and build the game and server
+        run: npm run build
