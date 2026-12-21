@@ -3,6 +3,13 @@
 // one crowd recording (CC BY, see assets/sounds/CREDITS.md) and sound effects
 // synthesised with the Web Audio API.
 import { makeApplause } from "./crowd";
+import { raceLines, type RaceLine } from "./raceVoice";
+import { playRaceVoiceClip } from "./raceVoiceEffects";
+
+const raceVoiceUrls = import.meta.glob<string>(
+  "../assets/sounds/race-voices/*.mp3",
+  { eager: true, query: "?url", import: "default" },
+);
 
 const musicUrl = new URL(
   "../assets/music/pixel_sprinter_loop.ogg",
@@ -268,6 +275,10 @@ export class GameAudio {
   private master!: GainNode;
   private musicGain!: GainNode;
   private sfxGain!: GainNode;
+  private raceClips = new Map<RaceLine, AudioBuffer>();
+  private spoken = new Set<RaceLine>();
+  private voiceUntil = 0;
+  private stopVoice?: () => void;
   private engine!: EngineSound;
   private tyres!: TyreSound;
   private noise!: AudioBuffer;
@@ -299,8 +310,10 @@ export class GameAudio {
     for (const type of ["pointerdown", "keydown"])
       addEventListener(type, () => this.unlock(), { capture: true });
     document.addEventListener("visibilitychange", () => {
-      if (document.hidden) void this.ctx?.suspend();
-      else void this.ctx?.resume();
+      if (document.hidden) {
+        this.stopRaceVoice();
+        void this.ctx?.suspend();
+      } else void this.ctx?.resume();
     });
   }
   set(change: Partial<AudioSettings>) {
@@ -358,6 +371,18 @@ export class GameAudio {
     this.engine = new EngineSound(ctx, this.noise, this.sfxGain);
     this.loadEngines();
     this.tyres = new TyreSound(ctx, this.noise, this.sfxGain);
+    for (const cue of Object.keys(raceLines) as RaceLine[]) {
+      const url = raceVoiceUrls[`../assets/sounds/race-voices/${cue}.mp3`];
+      if (!url) continue;
+      fetch(url)
+        .then((response) => {
+          if (!response.ok) throw Error(`HTTP ${response.status}`);
+          return response.arrayBuffer();
+        })
+        .then((data) => ctx.decodeAudioData(data))
+        .then((buffer) => this.raceClips.set(cue, buffer))
+        .catch((error) => console.warn(`Race voice ${cue} could not be loaded:`, error));
+    }
     fetch(musicUrl)
       .then((response) => {
         if (!response.ok) throw Error(`HTTP ${response.status}`);
@@ -418,6 +443,46 @@ export class GameAudio {
     [523, 659, 784, 1047, 784, 1047].forEach((note, i) =>
       this.tone(note, i === 5 ? 0.6 : 0.14, { delay: i * 0.12, volume: 0.14 }),
     );
+  }
+  resetRaceVoice() {
+    this.stopRaceVoice();
+    this.spoken.clear();
+    this.voiceUntil = 0;
+  }
+  stopRaceVoice() {
+    this.stopVoice?.();
+  }
+  raceVoice(cue: RaceLine) {
+    const ctx = this.ctx, clip = this.raceClips.get(cue);
+    if (!ctx || ctx.state !== "running" || !clip || document.hidden ||
+        this.settings.muted || !this.settings.sfx || this.spoken.has(cue))
+      return false;
+    const now = ctx.currentTime;
+    const priority = cue === "final" || cue === "win" || cue === "finish";
+    if (!priority && now < this.voiceUntil) return false;
+    this.stopRaceVoice();
+    this.spoken.add(cue);
+    const correction = cue === "wall" || cue === "kart" || cue === "offTrack";
+    this.voiceUntil = now + clip.duration + (correction ? 18 : 8);
+
+    const { source, output, hiss, tail } =
+      playRaceVoiceClip(ctx, clip, raceLines[cue][0], this.sfxGain);
+    const stop = () => {
+      this.stopVoice = undefined;
+      source.stop();
+      hiss?.stop();
+      output.disconnect();
+    };
+    this.stopVoice = stop;
+    // Let the reflections or squelch finish after the recording stops.
+    source.onended = () => {
+      setTimeout(() => {
+        if (this.stopVoice !== stop) return;
+        this.stopVoice = undefined;
+        output.disconnect();
+      }, tail * 1000);
+    };
+    return true;
   }
   /** Whoosh when a boost starts (`level` scales it, `pan` places it). */
   boost(level = 1, pan = 0) {
