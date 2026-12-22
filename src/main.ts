@@ -10,7 +10,6 @@ import {
 } from "./network";
 import { podiumContent, championContent } from "./podium";
 import { GameAudio } from "./audio";
-import { DrivingCoach, type RaceLine } from "./raceVoice";
 import { Menu, selector, type Selector } from "./menu";
 import { trackMap } from "./trackMap";
 import {
@@ -401,10 +400,6 @@ class Race extends Phaser.Scene {
   turned = false;
   /** How far the camera is turned, in radians. */
   camTurn = 0;
-  private coach = new DrivingCoach();
-  private collisionAdvice?: RaceLine;
-  private voiceFinished = false;
-  private voiceFinalLap = false;
   /** What the race callouts have seen so far (see callouts()). */
   notes = this.freshNotes();
   networkMessage = "";
@@ -1336,9 +1331,6 @@ class Race extends Phaser.Scene {
         (sfx) => audio.set({ sfx }),
         () => audio.beep(),
       )
-      .toggle("RACE VOICES", audio.settings.voices, (voices) =>
-        audio.set({ voices }),
-      )
       .toggle("MUTE ALL SOUND", audio.settings.muted, (muted) =>
         audio.set({ muted }),
       )
@@ -1381,7 +1373,6 @@ class Race extends Phaser.Scene {
   }
   start() {
     if (this.online) return;
-    this.resetRaceVoice();
     this.playerId = 0;
     this.closeMenus();
     this.state = "countdown";
@@ -1408,7 +1399,6 @@ class Race extends Phaser.Scene {
     this.accumulator = 0;
   }
   pause() {
-    audio.stopRaceVoice();
     this.state = "pause";
     this.showPause();
   }
@@ -1447,10 +1437,6 @@ class Race extends Phaser.Scene {
     this.accumulator = 0;
   }
   results() {
-    if (this.state === "race" && !this.voiceFinished && this.online) {
-      const player = this.roomState?.karts[this.playerId];
-      if (player?.finish) this.sayFinish(this.roomState?.order[0]);
-    }
     this.state = "results";
     this.podiumStage = "race";
     // Solo practice has no room points: build the same standings locally.
@@ -1626,32 +1612,6 @@ class Race extends Phaser.Scene {
       arrowUntil: 0,
     };
   }
-  private resetRaceVoice() {
-    audio.resetRaceVoice();
-    this.coach = new DrivingCoach();
-    this.collisionAdvice = undefined;
-    this.voiceFinished = false;
-    this.voiceFinalLap = false;
-  }
-  private sayFinish(winner: number | undefined) {
-    this.voiceFinished = true;
-    const won = winner === this.playerId && this.sim.karts.length > 1;
-    if (!audio.raceVoice(won ? "win" : "finish")) audio.finish();
-  }
-  private raceVoiceMilestones(player: Kart) {
-    const confirmed = this.online ? this.roomState?.karts[this.playerId] : player;
-    if (!confirmed || this.voiceFinished) return;
-    if (confirmed.finish) {
-      const winner = this.online
-        ? this.roomState?.order[0]
-        : this.sim.positions()[0].id;
-      this.sayFinish(winner);
-    } else if (!this.voiceFinalLap && this.sim.laps > 1 &&
-               confirmed.lap === this.sim.laps - 1) {
-      this.voiceFinalLap = true;
-      audio.raceVoice("final");
-    }
-  }
   driverName(kart: number) {
     return this.online
       ? this.roomState?.members.find((m) => m.kart === kart)?.name || "Racer"
@@ -1694,7 +1654,6 @@ class Race extends Phaser.Scene {
           : `${this.driverName(leader.id).toUpperCase()} TAKES THE LEAD`,
         "lead",
       );
-      if (!player.finish) audio.raceVoice("lead");
     }
     const place = order.indexOf(player) + 1;
     if (place !== n.place) {
@@ -1719,14 +1678,11 @@ class Race extends Phaser.Scene {
       if (time >= n.bestLap) continue;
       n.bestLap = time;
       // Everyone's first lap is a "fastest lap" for a moment: skip those.
-      if (done >= 2) {
+      if (done >= 2)
         say(
           `FASTEST LAP  ${this.driverName(k.id).toUpperCase()}  ${formatTime(time)}`,
           "fastest",
         );
-        if (k.id === this.playerId && !player.finish)
-          audio.raceVoice("fastest");
-      }
     }
     if (
       !n.finalLap &&
@@ -1907,7 +1863,6 @@ class Race extends Phaser.Scene {
     this.online.seq = Math.max(this.online.seq, me.seq + 1);
     const newRace = this.networkRaceId !== state.raceId;
     if (newRace) {
-      this.resetRaceVoice();
       this.sim.destroy();
       this.sim = new Simulation(
         state.karts.length,
@@ -2493,8 +2448,6 @@ class Race extends Phaser.Scene {
       this.state === "pause";
     audio.music(!racingState);
     audio.crowd(racingState && this.flyoverAt() !== null);
-    if (!racingState && this.state !== "results") audio.stopRaceVoice();
-    else audio.updateRaceVoice();
     const pressed = (k: string) => Phaser.Input.Keyboard.JustDown(this.keys[k]);
     // Enter, the arrows and Escape in the menus are handled by src/menu.ts.
     // V and G work in a race (the lobby has selectors for them).
@@ -2542,11 +2495,8 @@ class Race extends Phaser.Scene {
       if (this.skipFlyover && this.flyoverAt() !== null) {
         if (this.online) this.skippedFlyover = this.sim;
         else this.countdown = COUNTDOWN + 0.6;
-        audio.stopRaceVoice();
       }
       this.skipFlyover = false;
-      const intro = this.flyoverAt();
-      if (intro !== null && intro < 0.2) audio.raceVoice("welcome");
       // No numbers until the flyover is over.
       const count =
         this.flyoverAt() !== null
@@ -2647,15 +2597,17 @@ class Race extends Phaser.Scene {
     if (attracting) this.runAttract(delta);
     if (this.state === "race") {
       const kart = this.sim.karts[this.playerId];
-      this.raceVoiceMilestones(kart);
       const laps = kart.lapTimes.length;
-      if (laps > this.heardLaps && !kart.finish)
-        audio.lap(
-          !this.online &&
-            !this.tunedSession &&
-            (this.records.lap === null ||
-              kart.lapTimes[laps - 1] < this.records.lap),
-        );
+      if (laps > this.heardLaps) {
+        if (kart.finish) audio.finish();
+        else
+          audio.lap(
+            !this.online &&
+              !this.tunedSession &&
+              (this.records.lap === null ||
+                kart.lapTimes[laps - 1] < this.records.lap),
+          );
+      }
       this.heardLaps = laps;
       if (!this.online && kart.lapTimes.length > this.recordedLaps) {
         const last = kart.lapTimes.at(-1)!;
@@ -2695,21 +2647,6 @@ class Race extends Phaser.Scene {
       this.nextSmokeTime = 0;
       this.tyreSmoke = [];
       this.specks = [];
-      // Leaning on another kart for a while earns a word from the engineer.
-      Matter.Events.on(this.sim.engine, "collisionActive", (event) => {
-        if (this.state !== "race" || this.replaying) return;
-        const mine = `kart-${this.playerId}`,
-          kart = this.sim.karts[this.playerId];
-        if (kart.finish || kart.resetRemaining || document.hidden) return;
-        for (const pair of event.pairs) {
-          const one = pair.bodyA.parent.label,
-            other = pair.bodyB.parent.label;
-          if (pair.isSensor || (one !== mine && other !== mine)) continue;
-          if (!one.startsWith("kart-") || !other.startsWith("kart-")) continue;
-          this.collisionAdvice ??= this.coach.contact(this.sim.time);
-          break;
-        }
-      });
       Matter.Events.on(this.sim.engine, "collisionStart", (event) => {
         if (this.state !== "race" || this.replaying) return;
         const mine = `kart-${this.playerId}`;
@@ -2727,10 +2664,6 @@ class Race extends Phaser.Scene {
               one.label === "wall" || other.label === "wall" ? "wall" : "kart";
           if (one.label === mine || other.label === mine) {
             audio.crash(strength, kind);
-            const kart = this.sim.karts[this.playerId];
-            if (kind === "wall" && !kart.finish && !kart.resetRemaining &&
-                !document.hidden)
-              this.collisionAdvice ??= this.coach.hit(this.sim.time, strength);
             continue;
           }
           // Someone else's crash, heard from the middle of the screen.
@@ -3087,19 +3020,7 @@ class Race extends Phaser.Scene {
     const pos = this.online
       ? (this.roomState?.order.indexOf(this.playerId) ?? 0) + 1
       : this.sim.positions().findIndex((k) => k.id === 0) + 1;
-    if (this.state === "race") {
-      this.callouts(player);
-      if (!player.finish && !this.voiceFinished && !document.hidden) {
-        const kerb = !this.easy && kerbPoints(this.track)[player.near.index];
-        const roadEdge = this.track.ROAD / 2 + (kerb ? KERB_WIDTH : 0);
-        const offTrack = !player.resetRemaining && !player.respawnGrace &&
-          player.near.distance > roadEdge + 2;
-        const advice = this.coach.track(offTrack, this.sim.time);
-        if (advice) audio.raceVoice(advice);
-        else if (this.collisionAdvice && !offTrack) audio.raceVoice(this.collisionAdvice);
-      }
-    }
-    this.collisionAdvice = undefined;
+    if (this.state === "race") this.callouts(player);
     const racing = this.state === "race" || this.state === "pause";
     hud.callout(
       racing && this.sim.time < this.notes.until ? this.notes.text : "",
