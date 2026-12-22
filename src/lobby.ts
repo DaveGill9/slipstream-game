@@ -142,7 +142,7 @@ export interface DriverSettings {
   manual(): boolean;
   setManual(on: boolean): void;
 }
-/** The VIEW and GEARBOX selectors. Guard rails always use the automatic. */
+/** The VIEW and GEARBOX selectors. */
 export function driverPicks(settings: DriverSettings, tick: () => void) {
   const view = selector(
     "VIEW",
@@ -161,11 +161,10 @@ export function driverPicks(settings: DriverSettings, tick: () => void) {
   return {
     view,
     gears,
-    /** Shows the settings as they are now (`rails`: guard rails are on). */
-    refresh(rails: boolean) {
+    /** Shows the settings as they are now. */
+    refresh() {
       view.set(Number(settings.kartUp()));
-      gears.lock(rails);
-      gears.set(rails ? 0 : Number(settings.manual()));
+      gears.set(Number(settings.manual()));
     },
   };
 }
@@ -264,11 +263,11 @@ export class RoomLobby {
     const code = element("div", "room-code"),
       label = element("div"),
       codeText = element("strong"),
-      copy = element("button", "", "COPY INVITE");
+      copy = element("button", "", "COPY CODE");
     copy.type = "button";
     label.append(element("span", "room-hint", "ROOM CODE"), codeText);
     code.append(label, copy);
-    copy.addEventListener("click", () => this.copyInvite(copy, code));
+    copy.addEventListener("click", () => this.copyCode(copy, code));
     const heading = element("h3"),
       list = element("ul", "room-drivers"),
       buttons = element("div", "menu-actions"),
@@ -331,7 +330,7 @@ export class RoomLobby {
     rails.set(Number(state.easy));
     series.set(Math.max(0, SERIES.indexOf(state.series)));
     for (const pick of [laps, rails, series]) pick.lock(!isHost);
-    driver.refresh(state.easy);
+    driver.refresh();
     // Drivers, or the leaderboard once points are on the board.
     const scored = state.members.some((m) => m.points > 0);
     p.heading.textContent = `${scored ? "LEADERBOARD" : "DRIVERS"}  ${state.members.length}/${MAX_KARTS}`;
@@ -372,7 +371,7 @@ export class RoomLobby {
     if (isHost)
       hint =
         state.members.length < 2
-          ? "Send the invite to a friend: you need 2 drivers."
+          ? "Send a friend the game link and this code: you need 2 drivers."
           : everyoneReady
             ? "Everyone is ready. Start when you like."
             : "You can start once every driver is ready.";
@@ -382,27 +381,27 @@ export class RoomLobby {
     // Enter readies up, then (for the host) starts.
     this.menu.primary = isHost && !p.start.disabled ? p.start : p.ready;
   }
-  copyInvite(copy: HTMLButtonElement, code: HTMLElement) {
-    let link: string;
+  /** Copies the bare room code, ready to paste into JOIN A RACE. */
+  async copyCode(copy: HTMLButtonElement, row: HTMLElement) {
+    const { code } = this.client;
     try {
-      link = this.client.invite();
-    } catch (error) {
-      this.status.textContent = (error as Error).message;
-      return;
-    }
-    navigator.clipboard
-      .writeText(link)
-      .then(() => {
-        copy.textContent = "COPIED";
-        this.status.textContent = "Invite copied. Send it to your friends.";
-      })
-      .catch(() => {
-        const input = document.createElement("input");
-        input.value = link;
+      // There is no clipboard on a plain http page (a LAN address).
+      await navigator.clipboard.writeText(code);
+      copy.textContent = "COPIED";
+      this.status.textContent = "Room code copied. Send it to your friends.";
+    } catch {
+      let input = row.parentElement!.querySelector<HTMLInputElement>(
+        "input[data-code]",
+      );
+      if (!input) {
+        input = document.createElement("input");
+        input.dataset.code = "";
         input.readOnly = true;
-        code.after(input);
-        input.select();
-        this.status.textContent = "Copy the selected invite link.";
-      });
+        row.after(input);
+      }
+      input.value = code;
+      input.select();
+      this.status.textContent = "Copy the selected room code.";
+    }
   }
 }

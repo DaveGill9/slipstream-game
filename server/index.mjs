@@ -63,7 +63,7 @@ export function startServer({
             room = rooms.get(String(data.code || "").toUpperCase());
             if (!room)
               throw Error(
-                "Room not found. Check the code or ask for a new invite.",
+                "Room not found. Check the code or ask for a new one.",
               );
           } else throw Error("Create or join a room first.");
           member = room.join(

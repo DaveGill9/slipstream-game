@@ -111,36 +111,6 @@ export function defaultServer() {
       : location.origin)
   );
 }
-/** True for addresses only this computer can reach (localhost, 127.x, ::1). */
-function localOnly(url: URL) {
-  const host = url.hostname.replace(/\.$/, "");
-  return (
-    host === "localhost" ||
-    host.endsWith(".localhost") ||
-    /^127\./.test(host) ||
-    host === "[::1]" ||
-    host === "0.0.0.0"
-  );
-}
-/** The link friends open to join `room`. Throws when the page or the game
- * server is on a local-only address, since nobody else could open it. The
- * server is only named when it is not the site the page itself came from. */
-export function inviteLink(page: string, endpoint: string, room: string) {
-  const url = new URL(page),
-    server = new URL(endpoint);
-  if (localOnly(url) || localOnly(server))
-    throw Error(
-      "This is a local-only address. Open the game from the public link npm start printed, then copy the invite.",
-    );
-  url.search = "";
-  url.hash = "";
-  const sameSite =
-    url.host === server.host &&
-    (url.protocol === "https:") === (server.protocol === "wss:");
-  if (!sameSite) url.searchParams.set("server", endpoint);
-  url.searchParams.set("room", room);
-  return url.toString();
-}
 export class OnlineClient {
   socket?: WebSocket;
   id = "";
@@ -250,7 +220,7 @@ export class OnlineClient {
         this.retry = setTimeout(() => this.open(), 2000);
       } else
         this.onStatus(
-          "Disconnected. Go back and ask the host for a new invite.",
+          "Disconnected. Go back and ask the host for a new room code.",
         );
     };
   }
@@ -263,9 +233,6 @@ export class OnlineClient {
     const seq = this.seq++;
     this.send({ type: "input", ...input, reset, seq, tick });
     return seq;
-  }
-  invite() {
-    return inviteLink(location.href, this.endpoint, this.code);
   }
   close() {
     this.closed = true;

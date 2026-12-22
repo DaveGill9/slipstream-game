@@ -98,7 +98,13 @@ document.addEventListener("click", (event) => {
   )
     audio.click();
 });
-import { readRecords, improveRecord, recordKey, formatTime } from "./records";
+import {
+  readRecords,
+  improveRecord,
+  recordId,
+  recordKey,
+  formatTime,
+} from "./records";
 import {
   Simulation,
   tuning,
@@ -132,11 +138,10 @@ interface Options {
   easy: boolean;
   /** How hard the computer karts try in a solo race. */
   skill: Skill;
-  /** Kart-up camera (turns so the kart drives up the screen). null = not
-   * chosen yet: on in easy mode, off otherwise. */
-  kartUp: boolean | null;
-  /** Manual gears (Q / E); automatic otherwise. Easy mode is always
-   * automatic. */
+  /** Kart-up camera (turns so the kart drives up the screen), the default;
+   * off is the fixed view. */
+  kartUp: boolean;
+  /** Manual gears (Q / E); automatic otherwise. */
   manual: boolean;
 }
 const loadOptions = (): Options => {
@@ -145,7 +150,7 @@ const loadOptions = (): Options => {
     laps: LAPS,
     easy: false,
     skill: "normal",
-    kartUp: null,
+    kartUp: true,
     manual: false,
   };
   try {
@@ -878,13 +883,13 @@ class Race extends Phaser.Scene {
       from.y + (end.y - from.y) * glide,
     );
   }
-  /** Solo lap records: easy mode keeps its own. */
+  /** Solo lap records: guard rails keep their own. */
   get recordId() {
-    return this.track.id + (this.easy ? "-easy" : "");
+    return recordId(this.track.id, this.easy);
   }
   /** Whether the camera turns so the kart drives up the screen. */
   get kartUp() {
-    return this.options.kartUp ?? this.easy;
+    return this.options.kartUp;
   }
   saveOptions() {
     try {
@@ -892,10 +897,6 @@ class Race extends Phaser.Scene {
     } catch {
       /* The choice still applies for this visit. */
     }
-  }
-  /** Manual gears in this race (never in easy mode). */
-  get manual() {
-    return this.options.manual && !this.easy;
   }
   setManual(on: boolean) {
     this.options.manual = on;
@@ -913,7 +914,7 @@ class Race extends Phaser.Scene {
    * inside it; the picture carries on for SURROUND px (src/trackPaint.ts). */
   fitCamera() {
     const { WORLD } = this.track;
-    if (!this.attracting && (this.easy || this.kartUp))
+    if (!this.attracting && this.kartUp)
       this.cameras.main.removeBounds();
     else this.cameras.main.setBounds(0, 0, WORLD.width, WORLD.height);
   }
@@ -1101,20 +1102,17 @@ class Race extends Phaser.Scene {
     try {
       best = readRecords(
         localStorage,
-        track.id + (this.options.easy ? "-easy" : ""),
+        recordId(track.id, this.options.easy),
       ).lap;
     } catch {
       /* No records without storage. */
     }
     return `${trackKind(track)}  /  BEST LAP ${formatTime(best)}`;
   }
-  /** The player's view and gearbox, for the lobby selectors. The view
-   * follows guard rails until the player picks one. */
+  /** The player's view and gearbox, for the lobby selectors. */
   get driverSettings(): DriverSettings {
     return {
-      kartUp: () =>
-        this.options.kartUp ??
-        (this.online ? !!this.roomState?.easy : this.options.easy),
+      kartUp: () => this.kartUp,
       setKartUp: (on) => this.setKartUp(on),
       manual: () => this.options.manual,
       setManual: (on) => this.setManual(on),
@@ -1185,14 +1183,12 @@ class Race extends Phaser.Scene {
       (v) => {
         options.easy = v === 1;
         save();
-        driver.refresh(options.easy);
         // Guard rails keep their own lap records.
         carousel.refresh();
       },
       { tick },
     );
     skill.lock(options.bots === 0);
-    driver.refresh(options.easy);
     grid.append(
       laps.root,
       bots.root,
@@ -1227,7 +1223,7 @@ class Race extends Phaser.Scene {
     menu
       .heading("HOST A RACE")
       .button("CREATE ROOM", () => this.onlineCar(""), { primary: true })
-      .note("You get a room code and an invite link for your friends.")
+      .note("You get a room code to send to your friends.")
       .heading("JOIN A RACE");
     const form = document.createElement("form"),
       input = document.createElement("input"),
@@ -1255,7 +1251,7 @@ class Race extends Phaser.Scene {
       event.preventDefault();
       if (input.value) this.onlineCar(input.value);
       else {
-        status.textContent = "Type the room code from your invite.";
+        status.textContent = "Type the room code the host sent you.";
         input.focus();
       }
     });
@@ -2103,7 +2099,7 @@ class Race extends Phaser.Scene {
     if (k.body.speed <= 2 || k.resetRemaining) return 0;
     if (k.input.drift)
       return Phaser.Math.Clamp((tyreSlip(k.body) - 0.055) / 0.16, 0, 1);
-    if (this.sim.easy || k.near.distance > this.track.ROAD / 2) return 0;
+    if (k.near.distance > this.track.ROAD / 2) return 0;
     // The sharper steering naturally produces a little slip below the limit.
     // Save the squeal and marks for the point where the tyres actually give.
     return Phaser.Math.Clamp(tyreGripExcess(k) / 0.13, 0, 1);
@@ -2569,7 +2565,7 @@ class Race extends Phaser.Scene {
               throttle: down("W", "UP") ? 1 : down("S", "DOWN") ? -0.65 : 0,
               steer: (down("D", "RIGHT") ? 1 : 0) - (down("A", "LEFT") ? 1 : 0),
               drift: down("SPACE"),
-              gear: this.manual ? this.wantGear : 0,
+              gear: this.options.manual ? this.wantGear : 0,
             }
           : { throttle: 0, steer: 0, drift: false };
       while (this.accumulator >= 1000 / 60) {
@@ -3059,7 +3055,7 @@ class Race extends Phaser.Scene {
         this.state === "countdown"
           ? player.gridRevs
           : gearRevs(player.gear, Math.hypot(b.velocity.x, b.velocity.y)),
-      manual = this.state === "countdown" ? this.manual : (player.input.gear ?? 0) > 0;
+      manual = this.state === "countdown" ? this.options.manual : (player.input.gear ?? 0) > 0;
     hud.gearbox(
       player.gear,
       revs,

@@ -6,8 +6,8 @@ import { tracks } from '../src/track.ts';
 const idle = { throttle: 0, steer: 0, drift: false };
 
 // Use the same three-lap field and pass criteria for tests and tuning comparisons.
-export function measureField(track, skill) {
-  const s = new Simulation(8, new Set(), track, 3);
+export function measureField(track, skill, rails = false) {
+  const s = new Simulation(8, new Set(), track, 3, false, rails);
   s.botSkill = skill;
   let walls = 0, hardWalls = 0, passes = 0, pads = 0, drifts = 0;
   Matter.Events.on(s.engine, 'collisionStart', (e) => {

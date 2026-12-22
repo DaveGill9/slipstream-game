@@ -79,8 +79,8 @@ interface Line {
   offset: Float64Array;
   /** Signed curvature of the racing line (+ bends right). */
   bend: Float64Array;
-  /** Cached speed plans for standard and easy mode. */
-  speedPlans: Map<boolean, SpeedPlan>;
+  /** The cached speed plan (see plannedSpeeds). */
+  speedPlan?: SpeedPlan;
   /** Distance to the end of the bend each sample is in (0 on straights). */
   bendLeft: Float64Array;
   /** Boost pads: distance along the track and offset across it. */
@@ -255,7 +255,6 @@ export function racingLine(track: Track): Line {
     ny,
     offset,
     bend,
-    speedPlans: new Map(),
     bendLeft,
     pads,
     limit,
@@ -265,9 +264,9 @@ export function racingLine(track: Track): Line {
 }
 
 /** Plan from the line's curvature and current steering, including braking room. */
-function plannedSpeeds(line: Line, powerLimit: number, easy: boolean) {
+function plannedSpeeds(line: Line, powerLimit: number) {
   const { steering, fastSteering, lateralGrip, gripFade } = tuning;
-  const cached = line.speedPlans.get(easy);
+  const cached = line.speedPlan;
   if (
     cached?.steering === steering &&
     cached.fastSteering === fastSteering &&
@@ -286,7 +285,7 @@ function plannedSpeeds(line: Line, powerLimit: number, easy: boolean) {
       const turning = mid * curvature;
       if (
         turning <= AI.turn * steeringLimit(mid, powerLimit) &&
-        (easy || mid * turning <= AI.gripShare * lateralGripLimit(mid))
+        mid * turning <= AI.gripShare * lateralGripLimit(mid)
       ) low = mid;
       else high = mid;
     }
@@ -300,14 +299,14 @@ function plannedSpeeds(line: Line, powerLimit: number, easy: boolean) {
         Math.sqrt(speed[(i + 1) % line.count] ** 2 + 2 * AI.brake * step),
       );
 
-  line.speedPlans.set(easy, {
+  line.speedPlan = {
     steering,
     fastSteering,
     lateralGrip,
     gripFade,
     powerLimit,
     speed,
-  });
+  };
   return speed;
 }
 
@@ -444,7 +443,7 @@ export function drive(sim: Simulation, k: Kart): Input {
     mine = across(line, at, b.position),
     fullTop = tuning.topSpeed,
     top = fullTop * me.top,
-    speeds = plannedSpeeds(line, fullTop, sim.easy);
+    speeds = plannedSpeeds(line, fullTop);
 
   // Where across the road to be. By default on the racing line.
   let want = 0,

@@ -58,10 +58,12 @@ export const CATCH_UP = {
   padBoost: 0.6,
 };
 /**
- * Easy mode (a host option online), for people who do not play many games.
- * The walls stand at the edge of the road, in front of the sand, and work
- * like the guard rails in bowling: a kart that reaches one is pushed back
- * towards the road and turned to face along it, losing a little speed on contact.
+ * Easy mode, GUARDRAILS in the menus (a host option online), for people who
+ * do not play many games. The walls stand at the edge of the road, in front
+ * of the sand, and work like the guard rails in bowling: a kart that reaches
+ * one is pushed back towards the road and turned to face along it, losing a
+ * little speed on contact. That is the only difference: engine, tyres and
+ * gearbox are the same as without it.
  */
 export const EASY = {
   /** A kart is bounced when its body comes this close to the wall. */
@@ -195,8 +197,7 @@ export const tuning = {
   // automatic gearbox (second at 32 km/h, third at 48, fourth at 61) a kart
   // reaches 60 km/h in 1.6 s, changes into fifth at 76 (2.7 s), 80 in
   // 3.4 s, 85 in 4.4 s, sixth at 86 (4.7 s),
-  // flat out near 90 (a boost peaks near 100). Not in easy mode, which stays
-  // at 70 km/h.
+  // flat out near 90 (a boost peaks near 100).
   topEnd: 0.9,
   topEndReach: 1.5,
   braking: 0.0009,
@@ -587,14 +588,14 @@ export class Simulation {
       // At the tyre limit the same sideways force has to correct increasing
       // slip. The rear steps out, adding yaw in the direction of the turn.
       const wantedGrip = side * k.grip;
-      const cornering = !this.easy && !off && !drifting && k.driftCharge === 0,
+      const cornering = !off && !drifting && k.driftCharge === 0,
         tyreLimit = cornering
           ? lateralGripLimit(forward, k.input.throttle)
           : Infinity;
       // Holding a hard turn at speed loads the tyres, which then hold less:
       // load heads for a level set by the grip in use and the speed, rising
-      // slowly and falling quickly. A drift, the sand or easy mode lets the
-      // tyres recover.
+      // slowly and falling quickly. A drift or the sand lets the tyres
+      // recover.
       const load = cornering ? loadTarget(Math.abs(wantedGrip) / tyreLimit, forward) : 0;
       k.tyreLoad =
         load > k.tyreLoad
@@ -785,7 +786,7 @@ export class Simulation {
       k.shifting = Math.max(0, k.shifting - 1 / 60);
       return;
     }
-    const want = this.easy ? 0 : Math.round(k.input.gear ?? 0),
+    const want = Math.round(k.input.gear ?? 0),
       revs = gearRevs(k.gear, speed);
     let next = k.gear;
     if (want <= 0) {
