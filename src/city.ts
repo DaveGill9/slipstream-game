@@ -53,6 +53,8 @@ import {
   paintSea,
   parkedCar,
   patch,
+  shuffled,
+  SIGNS,
   span,
   streetLamp,
   TAR,
@@ -91,6 +93,38 @@ const inside = (p: Point, b: Box, by = 0) =>
   p.y > b.y - by &&
   p.y < b.y + b.h + by;
 const noCity: City = { lanes: [], districts: [], landmarks: [] };
+
+/** Whether a spot, or anything within `r` of it, is under a building. */
+const built = (houses: Quad[], p: Point, r: number) =>
+  houses.some((q) => {
+    if (span(at(q, 0.5, 0.5), p) > 130) return false;
+    for (let k = 0; k < 8; k++) {
+      const x = p.x + Math.cos((k * Math.PI) / 4) * r,
+        y = p.y + Math.sin((k * Math.PI) / 4) * r;
+      const turns = q.map((a, i) => {
+        const b = q[(i + 1) % 4];
+        return (b.x - a.x) * (y - a.y) - (b.y - a.y) * (x - a.x) > 0;
+      });
+      if (turns.every((t) => t === turns[0])) return true;
+    }
+    return false;
+  });
+/** The places along the pavement, 13 px apart in groups of 14: a lamp at 0,
+ * planted trees at 5 and 10. */
+function pavement(
+  track: Track,
+  visit: (p: Point, turn: number, k: number, side: number) => void,
+) {
+  const d = wallOutside(track) + 17;
+  for (const side of [-1, 1]) {
+    let k = 0;
+    walk(track.offsetLine(side * d), null, 13, (p, turn) => {
+      k++;
+      if (track.nearest(p).distance > d - 2) visit(p, turn, k, side);
+    });
+  }
+}
+const planter = (k: number) => k % 14 === 5 || k % 14 === 10;
 
 /** One straight piece of a side street. */
 type Piece = { w: number; a: Point; b: Point; long: number; turn: number };
@@ -141,7 +175,7 @@ function buildingLand(track: Track, city: City, pieces: Piece[]) {
   for (const p of pieces) path([p.a, p.b], p.w + 17);
   if (city.sea) {
     const shore = city.sea.map(([x, y]) => ({ x, y }));
-    path([...shore, shore[0]], 60);
+    path([...shore, shore[0]], 40);
     g.fill();
   }
   const keep = (b: Box, by: number) =>
@@ -205,7 +239,9 @@ function build(
   random: Random,
 ) {
   const buildings: Building[] = [];
-  let last = "";
+  let last = "",
+    signs = 0;
+  const words = shuffled(random, SIGNS);
   /** Never the same tiles on two houses running. */
   const tiles = () => {
     let next = pick(random, TILES);
@@ -229,7 +265,9 @@ function build(
     }
     if (style === "downtown") {
       const colour = pick(random, TAR);
-      return put(14 + random() * 14, () => cityRoof(c, q, colour, random));
+      return put(14 + random() * 14, () =>
+        cityRoof(c, q, colour, random, () => words[signs++ % words.length]),
+      );
     }
     if (small > 92 && !row) {
       const colour = tiles();
@@ -244,7 +282,9 @@ function build(
     put(12 + random() * 6, () => terrace(c, q, colour, random));
   };
   /** A row of buildings along one side of a street, sharing party walls.
-   * `place` gives the point `s` along it and `d` out from its middle. */
+   * `place` gives the point `s` along it and `d` out from its middle;
+   * `slack` is how far a plot may reach over its neighbours, which plots on
+   * the inside of a bend need. */
   const row = (
     place: (s: number, d: number) => Point,
     total: number,
@@ -252,6 +292,7 @@ function build(
     front: number,
     depths: number[],
     gaps: number,
+    slack: number,
   ) => {
     let s = 0;
     while (s < total - 20) {
@@ -275,7 +316,7 @@ function build(
             (q[1].y - q[0].y) * (q[2].y - q[3].y) >
           0;
         return (
-          same && wide >= 22 && back >= 22 && back <= wide * 1.9 && land.free(q, 4)
+          same && wide >= 22 && back >= 22 && back <= wide * 1.9 && land.free(q, slack)
         );
       });
       function plot(depth: number): Quad {
@@ -299,7 +340,7 @@ function build(
     },
     front = wallOutside(track) + PAVEMENT;
   for (const side of [-1, 1])
-    row(along, track.totalLength, side, front, [70, 58, 46, 36], 0.03);
+    row(along, track.totalLength, side, front, [70, 58, 46, 36], 0.03, 4);
   const facing = buildings.map((b) => b.q);
   for (const piece of pieces)
     for (const side of [-1, 1])
@@ -310,6 +351,7 @@ function build(
         piece.w / 2 + 10,
         [62, 50, 38, 30],
         0.05,
+        1,
       );
   // The blocks behind: big buildings first, then smaller ones in the gaps.
   const all = painted(track),
@@ -348,10 +390,8 @@ function paintLanes(c: Ctx, city: City, pieces: Piece[]) {
       c.strokeStyle = colour;
       c.stroke();
     }
-  for (const piece of pieces)
-    for (let s = 0; s < piece.long; s += 22)
-      turnedPanel(c, beside(piece, s, 0), piece.turn)("#bcbba5", 0, -1, 10, 2);
-  const crossings: Point[] = [];
+  const crossings: Point[] = [],
+    middles: Point[] = [];
   const zebras: (() => void)[] = [];
   pieces.forEach((f, i) =>
     pieces.slice(i + 1).forEach((g) => {
@@ -368,6 +408,7 @@ function paintLanes(c: Ctx, city: City, pieces: Piece[]) {
         off = (v: number) => v < -0.02 || v > 1.02;
       if (off(t) || off(u)) return;
       const middle = beside(f, t * f.long, 0);
+      middles.push(middle);
       turnedPanel(c, middle, f.turn)(LANE, -g.w / 2, -f.w / 2, g.w, f.w);
       for (const [arm, other, share] of [
         [f, g, t],
@@ -389,6 +430,14 @@ function paintLanes(c: Ctx, city: City, pieces: Piece[]) {
     }),
   );
   for (const paint of zebras) paint();
+  // The middle line stops short of the crossings.
+  for (const piece of pieces)
+    for (let s = 6; s < piece.long - 10; s += 22) {
+      const p = beside(piece, s + 5, 0);
+      if (crossings.some((z) => span(z, p) < 20)) continue;
+      if (middles.some((m) => span(m, p) < 30)) continue;
+      turnedPanel(c, p, piece.turn)("#bcbba5", -5, -1, 10, 2);
+    }
   return crossings;
 }
 /** Parked cars, taxis and buses along both sides of the side streets. */
@@ -427,8 +476,8 @@ function paintTraffic(
 }
 
 /** Everything outside the walls: the ground, the sea, streets, buildings and
- * landmarks. */
-export function paintCity(c: Ctx, track: Track) {
+ * landmarks. Returns the buildings' footprints. */
+export function paintCity(c: Ctx, track: Track): Quad[] {
   const city = track.city ?? noCity,
     { width: W, height: H } = track.WORLD,
     all = painted(track),
@@ -465,30 +514,50 @@ export function paintCity(c: Ctx, track: Track) {
 
   // Yards and gaps: trees, back-yard clutter, palms on the promenade.
   const planted: { x: number; y: number; r: number }[] = [];
+  pavement(track, (p, _turn, k) => {
+    if (planter(k)) planted.push({ ...p, r: promenade(p) ? 16 : 6 });
+  });
   for (let k = 0; k < (all.w * all.h) / 260; k++) {
     const x = Math.round(all.x + random() * all.w),
       y = Math.round(all.y + random() * all.h),
-      r = 7 + random() * 6;
-    if (!land.free(box(x - r, y - r, r * 2, r * 2))) continue;
-    if (planted.some((p) => Math.hypot(p.x - x, p.y - y) < p.r + r + 7))
+      r = 7 + random() * 6,
+      shore = promenade({ x, y }),
+      yard =
+        !shore &&
+        styleAt({ x, y }) === "downtown" &&
+        track.nearest({ x, y }).distance > front + 34 &&
+        random() < 0.75,
+      first = random() < (shore ? 0.55 : 0.7),
+      upright = random() < 0.5;
+    // Room for all of it, so that no building or pavement cuts it off.
+    const [rx, ry] = shore
+      ? first
+        ? [18, 18]
+        : [10, 10]
+      : !yard
+        ? [r + 4, r + 4]
+        : first
+          ? [13, 13]
+          : upright
+            ? [11, 18]
+            : [18, 11];
+    if (!land.free(box(x - rx, y - ry, rx * 2, ry * 2))) continue;
+    const wide = Math.max(rx, ry);
+    if (planted.some((p) => Math.hypot(p.x - x, p.y - y) < p.r + wide + 3))
       continue;
-    planted.push({ x, y, r });
-    if (promenade({ x, y })) {
-      if (random() < 0.55) drawPalm(c, x, y, random);
+    planted.push({ x, y, r: wide });
+    if (shore) {
+      if (first) drawPalm(c, x, y, random);
       else parasol(c, x, y, pick(random, CANVAS.slice(0, 3)));
       continue;
     }
-    if (
-      styleAt({ x, y }) === "downtown" &&
-      track.nearest({ x, y }).distance > front + 34 &&
-      random() < 0.75
-    ) {
-      if (random() < 0.7) clutter(c, x, y, random);
+    if (yard) {
+      if (first) clutter(c, x, y, random);
       else
         parkedCar(
           c,
           { x, y },
-          random() < 0.5 ? 0 : Math.PI / 2,
+          upright ? Math.PI / 2 : 0,
           pick(random, CAR_COLOURS),
         );
       continue;
@@ -510,6 +579,7 @@ export function paintCity(c: Ctx, track: Track) {
   for (const { type, x, y, w, h } of city.landmarks)
     LANDMARKS[type]?.(c, x, y, w, h, random);
   paintTraffic(c, track, pieces, crossings, random);
+  return buildings.map((b) => b.q);
 }
 /** A striped awning over the pavement in front of a building. */
 function paintAwning(c: Ctx, q: Quad, random: Random) {
@@ -581,8 +651,9 @@ export function paintStreetWalls(c: Ctx, track: Track) {
 /** Manhole covers and patched tarmac: these are city streets. */
 export function paintRoadWear(c: Ctx, track: Track, s: Shape, random: Random) {
   for (let d = 200; d < track.totalLength; d += 310) {
-    const p = track.atDistance(d + random() * 120),
-      turn = s.heading(d),
+    const along = d + random() * 120,
+      p = track.atDistance(along),
+      turn = s.heading(along),
       off = (random() - 0.5) * 78,
       x = p.x - Math.sin(turn) * off,
       y = p.y + Math.cos(turn) * off;
@@ -601,8 +672,11 @@ export function paintCrossings(c: Ctx, track: Track, s: Shape) {
   const h = track.ROAD / 2;
   for (const share of CROSSINGS) {
     let d = track.startDistance + share * track.totalLength;
-    for (let k = 0; k < 40; k++) {
-      if (Math.abs(s.turn[track.segmentAt(d)]) <= 0.02) break;
+    for (let k = 0; k < 160; k++) {
+      const straight = [-40, 0, 40].every(
+        (by) => Math.abs(s.turn[track.segmentAt(d + by)]) <= 0.05,
+      );
+      if (straight) break;
       d += 14;
     }
     const panel = turnedPanel(c, track.atDistance(d), s.heading(d));
@@ -617,6 +691,7 @@ export function paintStreetside(
   track: Track,
   s: Shape,
   reserved: Box[],
+  houses: Quad[],
 ) {
   const { nearest, offsetLine } = track,
     city = track.city ?? noCity,
@@ -631,15 +706,15 @@ export function paintStreetside(
     for (const run of s.runs(s.mask((i) => s.turn[i] * sign > 0.3, 80))) {
       const colour = BARRIERS[bend++ % BARRIERS.length];
       let k = 0;
-      walk(offsetLine(-sign * (outer - 3)), run, 18, (p, turn) => {
-        if (!mine(p, outer - 3)) return;
+      walk(offsetLine(-sign * (outer - 4)), run, 18, (p, turn) => {
+        if (!mine(p, outer - 4)) return;
         const panel = turnedPanel(c, p, turn),
           paint = k++ % 6 === 5 ? METAL.cream : colour;
         panel("rgba(22, 34, 30, 0.3)", -8, -5, 19, 14);
-        panel(WALL.line, -10, -7, 19, 14);
-        panel(paint, -9, -6, 17, 12);
-        panel(lit(paint, 0.35), -9, -6, 17, 2);
-        panel(lit(paint, -0.25), -9, 4, 17, 2);
+        panel(WALL.line, -10, -6, 19, 12);
+        panel(paint, -9, -5, 17, 10);
+        panel(lit(paint, 0.35), -9, -5, 17, 2);
+        panel(lit(paint, -0.25), -9, 3, 17, 2);
         panel(lit(paint, -0.3), -2, -2, 3, 4);
       });
     }
@@ -661,42 +736,53 @@ export function paintStreetside(
       panel("#3b4747", -2, -5, 4, 11);
       panel("#a9b5ae", -2, -5, 1, 11);
     });
-
-    // The pavement, in groups of 14 places: a lamp, two planted trees and,
-    // in some groups, a crowd.
-    const d = outer + 17;
-    let k = 0;
-    walk(offsetLine(side * d), null, 13, (p, turn) => {
-      k++;
-      if (!mine(p, d) || reserved.some((b) => inside(p, b, 14))) return;
-      const place = k % 14,
-        group = Math.floor(k / 14) % 4;
-      if (pieces.some((piece) => reach(p, piece) < piece.w / 2 + 12)) {
-        const panel = turnedPanel(c, p, turn);
-        panel(SHADE.core, -4, -2, 14, 9);
-        panel(WALL.line, -7, -5, 14, 9);
-        panel(k % 2 ? "#e9e4cd" : "#bd4c42", -6, -4, 12, 7);
-        panel("rgba(255, 255, 255, 0.35)", -6, -4, 12, 1);
-      } else if (place === 0) streetLamp(c, p, side, turn);
-      else if (place === 5 || place === 10) {
-        const panel = turnedPanel(c, p, turn);
-        panel(SHADE.core, -5, -4, 14, 13);
-        panel("#8d8168", -7, -7, 14, 14);
-        panel("#6b5a44", -5, -5, 10, 10);
-        // Low planting, for where a neighbouring tree leaves no room.
-        panel("#6b8547", -4, -4, 8, 8);
-        panel("#8faa55", -3, -3, 3, 2);
-        if (city.palms?.some((b) => inside(p, b))) drawPalm(c, p.x, p.y, random);
-        else if (group === 2) orangeTree(c, p.x, p.y, 9, random);
-        else drawTree(c, p.x, p.y, 9, random);
-      } else if (random() < (group === 1 ? 0.85 : group === 3 ? 0.35 : 0))
-        spectator(
-          c,
-          p.x - 4 + random() * 4,
-          p.y - 6 + random() * 4,
-          pick(random, CROWD),
-          pick(random, HEADS),
-        );
-    });
   }
+
+  // The pavement: lamps, planted trees and, in some groups, a crowd, who
+  // keep clear of the trees.
+  const trees: Point[] = [],
+    people: Point[] = [];
+  pavement(track, (p, turn, k, side) => {
+    // Blocks only where a side street runs into the wall, not beside it.
+    const closed = pieces.some(
+      (piece) =>
+        reach(p, piece) < piece.w / 2 + 7 &&
+        Math.abs(Math.sin(turn - piece.turn)) > 0.4,
+    );
+    if (reserved.some((b) => inside(p, b, closed ? 7 : 14))) return;
+    const group = Math.floor(k / 14) % 4;
+    if (closed) {
+      const panel = turnedPanel(c, p, turn);
+      panel(SHADE.core, -4, -2, 14, 9);
+      panel(WALL.line, -7, -5, 14, 9);
+      panel(k % 2 ? "#e9e4cd" : "#bd4c42", -6, -4, 12, 7);
+      panel("rgba(255, 255, 255, 0.35)", -6, -4, 12, 1);
+    } else if (k % 14 === 0) streetLamp(c, p, side, turn);
+    else if (planter(k)) {
+      if (trees.some((t) => span(t, p) < 20)) return;
+      trees.push(p);
+      const panel = turnedPanel(c, p, turn);
+      panel(SHADE.core, -5, -4, 14, 13);
+      panel("#8d8168", -7, -7, 14, 14);
+      panel("#6b5a44", -5, -5, 10, 10);
+      // Low planting, for where a neighbouring tree leaves no room.
+      panel("#6b8547", -4, -4, 8, 8);
+      panel("#8faa55", -3, -3, 3, 2);
+      const palm =
+        city.palms?.some((b) => inside(p, b)) && !built(houses, p, 17);
+      if (palm) drawPalm(c, p.x, p.y, random);
+      else if (group === 2) orangeTree(c, p.x, p.y, 9, random);
+      else drawTree(c, p.x, p.y, 9, random);
+    } else if (random() < (group === 1 ? 0.85 : group === 3 ? 0.35 : 0))
+      people.push({
+        x: p.x - 4 + random() * 4,
+        y: p.y - 6 + random() * 4,
+      });
+  });
+  people.forEach((p, i) => {
+    const middle = { x: p.x + 3, y: p.y + 4 };
+    if (trees.some((t) => span(t, middle) < 13)) return;
+    if (people.slice(0, i).some((o) => span(o, p) < 8)) return;
+    spectator(c, p.x, p.y, pick(random, CROWD), pick(random, HEADS));
+  });
 }

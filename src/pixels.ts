@@ -154,8 +154,8 @@ export function drawTree(
   r = 15,
   random: Random = Math.random,
   palette: readonly string[] = LEAVES,
-) {
-  if (!plant(c, x, y, r * 1.15)) return;
+): boolean {
+  if (!plant(c, x, y, r * 1.15)) return false;
   const turn = random() * Math.PI * 2;
   const boughs = Array.from({ length: 7 }, (_, i) => {
     const a = turn + (i * Math.PI * 2) / 7;
@@ -196,6 +196,7 @@ export function drawTree(
       rect(c, lit ? palette[3] : palette[2], lx - 1, ly + 1, 2, 1);
     }
   }
+  return true;
 }
 export const LEAVES = ["#304b40", "#486849", "#718952", "#a2ae66"] as const;
 export const AUTUMN = ["#664735", "#9b6439", "#c8914e", "#ebc878"] as const;

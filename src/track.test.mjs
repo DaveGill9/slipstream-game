@@ -45,6 +45,27 @@ test('Valencia: landmarks are known and stand behind the pavement', () => {
   }
 });
 
+test('Valencia: every side street ends at the circuit, at another street or past the picture', () => {
+  const track = tracks.valencia;
+  const { lanes } = track.city;
+  const { width, height } = track.WORLD;
+  const onStreet = (x, y, { w, points }) =>
+    points.slice(1).some(([bx, by], i) => {
+      const [ax, ay] = points[i];
+      const long = (bx - ax) ** 2 + (by - ay) ** 2;
+      const t = Math.max(0, Math.min(1, ((x - ax) * (bx - ax) + (y - ay) * (by - ay)) / long));
+      return Math.hypot(x - ax - t * (bx - ax), y - ay - t * (by - ay)) <= w / 2;
+    });
+  for (const lane of lanes)
+    for (const [x, y] of [lane.points[0], lane.points.at(-1)]) {
+      const outside = x <= -560 || y <= -560 || x >= width + 560 || y >= height + 560;
+      // The circuit's pavement reaches 56 px past the edge of the road.
+      const wall = track.nearest({ x, y }).distance < track.ROAD / 2 + 56;
+      const junction = lanes.some((other) => other !== lane && onStreet(x, y, other));
+      assert.ok(outside || wall || junction, `the street ending at ${x},${y} stops in the middle of a block`);
+    }
+});
+
 test('Foundry reads its scenery from the Tiled map', () => {
   const types = new Set(tracks.foundry.scenery.map((s) => s.type));
   for (const type of ['factory', 'rail', 'containers', 'tanks', 'heaps']) assert.ok(types.has(type), type);

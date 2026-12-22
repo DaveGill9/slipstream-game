@@ -377,6 +377,24 @@ function roofSpot(q: Quad, u: number, v: number) {
     inset(v, 14, Math.min(span(q[0], q[3]), span(q[1], q[2]))),
   );
 }
+/** Keeps a roof's fittings apart: says whether one `long` by `deep` still fits
+ * at `p`, and if so remembers it. */
+function roofRoom(turn: number, long: number, deep: number) {
+  const used: Point[] = [],
+    co = Math.cos(turn),
+    si = Math.sin(turn);
+  return (p: Point) => {
+    const clash = used.some((o) => {
+      const x = p.x - o.x,
+        y = p.y - o.y;
+      return (
+        Math.abs(x * co + y * si) < long && Math.abs(y * co - x * si) < deep
+      );
+    });
+    if (!clash) used.push(p);
+    return !clash;
+  };
+}
 /** A flat roof behind a parapet: terraces in the old town, and the white
  * blocks by the sea (`pools`). */
 export function terrace(
@@ -418,10 +436,14 @@ export function terrace(
     roofGarden,
     cistern,
   ];
-  for (const [su, sv] of spots.slice(0, count))
-    pick(random, fittings)(c, roofSpot(q, su, sv), turnOf(q), colour, random);
+  const turn = turnOf(q),
+    room = roofRoom(turn, 25, 21);
+  for (const [su, sv] of spots.slice(0, count)) {
+    const p = roofSpot(q, su, sv);
+    if (room(p)) pick(random, fittings)(c, p, turn, colour, random);
+  }
 }
-function shuffled<T>(random: Random, list: T[]) {
+export function shuffled<T>(random: Random, list: T[]) {
   const out = [...list];
   for (let i = out.length - 1; i > 0; i--) {
     const j = Math.floor(random() * (i + 1));
@@ -499,7 +521,10 @@ const ROOFTOP = [
   dish,
 ];
 
-const SIGNS = [
+/** What fits on a small roof: the fans and ducts are too long. */
+const COMPACT = [waterTank, stairHead, roofLights, dish];
+
+export const SIGNS = [
   "HOTEL",
   "TAPAS",
   "CINE",
@@ -577,8 +602,15 @@ function sign(
   });
 }
 /** A big-city roof: tar or brick behind a parapet, sometimes with a second
- * storey, crowded with machinery or carrying a sign. */
-export function cityRoof(c: Ctx, q: Quad, colour: string, random: Random) {
+ * storey, crowded with machinery or carrying a sign (`nextSign` says which,
+ * so that neighbours differ). */
+export function cityRoof(
+  c: Ctx,
+  q: Quad,
+  colour: string,
+  random: Random,
+  nextSign: () => string,
+) {
   const w = span(q[0], q[1]),
     d = Math.min(span(q[0], q[3]), span(q[1], q[2])),
     u = 1 / w,
@@ -597,25 +629,11 @@ export function cityRoof(c: Ctx, q: Quad, colour: string, random: Random) {
     const stain = lit(colour, random() < 0.5 ? -0.07 : 0.07);
     rect(c, stain, p.x, p.y, 3 + random() * 6, 2);
   }
-  if (w * d > 5200 && random() < 0.7) {
-    const s = random() < 0.5 ? 0.06 : 0.52,
-      upper: Quad = [
-        at(q, s, 0.42),
-        at(q, s + 0.42, 0.42),
-        at(q, s + 0.42, 0.93),
-        at(q, s, 0.93),
-      ],
-      paint = pick(random, TAR);
-    cast(c, upper, 8);
-    pixelPolygon(c, lit(paint, 0.34), upper);
-    patch(c, upper, lit(paint, -0.35), 0.06, 0.05, 0.94, 0.95);
-    patch(c, upper, paint, 0.09, 0.05, 0.94, 0.9);
-  }
   // Signs only go on roofs square to the map, along the bottom edge.
   const area = boundsOf(q);
   let signed = false;
   if (Math.abs(Math.sin(2 * turn)) < 0.05 && random() < 0.42) {
-    const word = pick(random, SIGNS),
+    const word = nextSign(),
       size = word.length * 16 + 16 < area.w ? 2 : 1,
       sw = word.length * 8 * size + 9,
       sh = 8 * size + 8;
@@ -631,6 +649,22 @@ export function cityRoof(c: Ctx, q: Quad, colour: string, random: Random) {
       );
   }
   if (signed && area.h < 84) return;
+  // A second storey, never under a sign.
+  let storey: number | null = null;
+  if (!signed && w * d > 5200 && random() < 0.7) {
+    const s = (storey = random() < 0.5 ? 0.06 : 0.52),
+      upper: Quad = [
+        at(q, s, 0.42),
+        at(q, s + 0.42, 0.42),
+        at(q, s + 0.42, 0.93),
+        at(q, s, 0.93),
+      ],
+      paint = pick(random, TAR);
+    cast(c, upper, 8);
+    pixelPolygon(c, lit(paint, 0.34), upper);
+    patch(c, upper, lit(paint, -0.35), 0.06, 0.05, 0.94, 0.95);
+    patch(c, upper, paint, 0.09, 0.05, 0.94, 0.9);
+  }
   // Machinery keeps to the top half of a roof with a sign.
   const spots = shuffled(
     random,
@@ -640,14 +674,24 @@ export function cityRoof(c: Ctx, q: Quad, colour: string, random: Random) {
       [0.76, 0.3],
       [0.26, 0.74],
       [0.5, 0.5],
-    ].filter(
-      ([su, sv]) => !signed || at(q, su, sv).y < area.y + area.h * 0.45,
-    ),
+    ].filter(([su, sv]) => {
+      if (signed) return at(q, su, sv).y < area.y + area.h * 0.45;
+      if (storey === null) return true;
+      // On the main roof, clear of the second storey's walls.
+      const off = Math.abs(su - storey - 0.21) * w - 0.21 * w;
+      return off > 17 || Math.abs(sv - 0.675) * d - 0.255 * d > 13;
+    }),
   );
+  if (storey !== null && 0.42 * w > 36 && 0.51 * d > 26)
+    spots.unshift([storey + 0.21, 0.66]);
   const count =
     w < 34 || d < 34 ? 1 : Math.max(1, Math.round((w * d) / 1500));
-  for (const [su, sv] of spots.slice(0, count))
-    pick(random, ROOFTOP)(c, roofSpot(q, su, sv), turn, colour, random);
+  const room = roofRoom(turn, 32, 24);
+  for (const [su, sv] of spots.slice(0, count)) {
+    const p = roofSpot(q, su, sv);
+    const fittings = w < 42 ? COMPACT : ROOFTOP;
+    if (room(p)) pick(random, fittings)(c, p, turn, colour, random);
+  }
 }
 /** A glass tower round a white service deck, the big ones with a helipad. */
 export function tower(c: Ctx, q: Quad, random: Random) {
@@ -704,7 +748,7 @@ export function orangeTree(
   r: number,
   random: Random,
 ) {
-  drawTree(c, x, y, r, random, LEAVES);
+  if (!drawTree(c, x, y, r, random, LEAVES)) return;
   for (let k = 0; k < r * 0.7; k++) {
     const a = random() * Math.PI * 2,
       d = random() * r * 0.75;
@@ -995,13 +1039,21 @@ const plaza: Landmark = (c, x, y, w, h, random) => {
       disc(c, "#6b8547", x + w * u, y + h * v, 7);
       drawPalm(c, x + w * u, y + h * v, random);
     }
-  for (let px = x + 44, k = 0; px < x + w - 16; px += 26, k++)
-    if (Math.abs(px - mx) > r + 14) parasol(c, px, y + h - 16, CANVAS[k % 2]);
+  const palmIn = w * 0.12 + 34,
+    used: Point[] = [];
+  for (let px = x + palmIn, k = 0; px <= x + w - palmIn; px += 26, k++)
+    if (Math.abs(px - mx) > r + 14) {
+      parasol(c, px, y + h - 16, CANVAS[k % 2]);
+      used.push({ x: px, y: y + h - 16 });
+    }
   for (let k = 0; k < (w * h) / 900; k++) {
     const px = x + 12 + random() * (w - 24),
       py = y + 28 + random() * (h - 58);
-    if (Math.hypot(px - mx, py - my) > r + 9)
-      spectator(c, px, py, pick(random, CROWD), pick(random, HEADS));
+    if (Math.hypot(px - mx, py - my) < r + 9) continue;
+    if (px < x + palmIn - 6 || px > x + w - palmIn - 2) continue;
+    if (used.some((o) => Math.hypot(o.x - px, o.y - py) < 15)) continue;
+    used.push({ x: px, y: py });
+    spectator(c, px, py, pick(random, CROWD), pick(random, HEADS));
   }
 };
 /** A strip of park: lawns, a winding path and trees. */

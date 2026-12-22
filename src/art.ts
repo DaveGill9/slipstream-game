@@ -137,11 +137,17 @@ export function paintTrack(c: Ctx, track: Track, easy: boolean) {
     w: g.width,
     h: g.height,
   }));
-  if (sign) reserved.push({ x: sign.x - 4, y: sign.y - 4, w: 360, h: 50 });
+  if (sign)
+    reserved.push({
+      x: sign.x - 4,
+      y: sign.y - 4,
+      w: street ? 262 : 360,
+      h: 50,
+    });
 
   // The ground, and scenery from the track file.
-  if (street) paintCity(c, track);
-  else paintGrass(c, track, random);
+  const houses = street ? paintCity(c, track) : [];
+  if (!street) paintGrass(c, track, random);
   for (const b of railsBeyond(track))
     ballast(c, b.x, b.y, b.w, b.h, rng(b.x + 911));
   reserved.push(...paintScenery(c, track.scenery, circuitLivery(track.id)));
@@ -149,7 +155,7 @@ export function paintTrack(c: Ctx, track: Track, easy: boolean) {
   // Everything inside the outer verge is redrawn on top, so scenery that
   // strays towards the road gets a clean edge instead of touching a wall.
   paintCourse(c, track, s, random, easy);
-  if (street) paintStreetside(c, track, s, reserved);
+  if (street) paintStreetside(c, track, s, reserved, houses);
   else paintTrackside(c, track, s, reserved);
 
   for (const g of grandstands) paintGrandstand(c, track, g, random);
