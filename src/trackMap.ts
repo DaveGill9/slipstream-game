@@ -15,10 +15,10 @@ const THEMES = {
     shadow: 0x34472f,
   },
   street: {
-    ground: [0x8a8c86, 0x83857f],
+    ground: [0xa39579, 0x9b8d72],
     road: 0x4a5250,
     edge: 0xf2efe2,
-    shadow: 0x5d605b,
+    shadow: 0x685c47,
   },
 };
 const cache = new Map<string, HTMLCanvasElement>();

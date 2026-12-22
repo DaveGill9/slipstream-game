@@ -3,6 +3,22 @@ import overpassData from "../assets/tracks/overpass.json";
 import valenciaData from "../assets/tracks/valencia.json";
 import type { SceneryItem } from "./scenery";
 export type Point = { x: number; y: number };
+type Area = { x: number; y: number; w: number; h: number };
+/** A part of the city and the buildings that stand in it. */
+export type District = Area & { style: "old" | "downtown" | "seafront" };
+/** The city round a street circuit (painted by src/city.ts). */
+export interface City {
+  /** Side streets: how wide, and the points they run through. */
+  lanes: { w: number; points: number[][] }[];
+  /** The first one a point lies in counts; downtown is everywhere else. */
+  districts: District[];
+  /** Landmarks by name (LANDMARKS in src/cityArt.ts) and their boxes. */
+  landmarks: (Area & { type: string })[];
+  /** The outline of the water. */
+  sea?: number[][];
+  /** Promenades: palms in place of street trees. */
+  palms?: Area[];
+}
 export interface TrackData {
   id: string;
   name: string;
@@ -16,8 +32,9 @@ export interface TrackData {
   grandstands: { x: number; y: number; width: number; height: number }[];
   sign?: Point;
   /** Scenery around the road: grass and trees ("park", the default) or
-   * city blocks ("street"). Painted in makeTrack in src/main.ts. */
+   * the `city` ("street"). Painted by src/art.ts. */
   theme?: "park" | "street";
+  city?: City;
   /** Decorations painted on the ground (see src/scenery.ts). */
   scenery?: SceneryItem[];
   /** Boost pads: `at` is the distance after the start line, `offset` how far
@@ -324,6 +341,7 @@ export function buildTrack(data: TrackData) {
     grandstands: data.grandstands,
     sign: data.sign,
     theme: data.theme ?? "park",
+    city: data.city,
     scenery: data.scenery ?? [],
     pads,
     /** Bridge layer of each centreline segment (see LAYER). */

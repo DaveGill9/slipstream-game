@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { tracks, WALL_GAP } from './track.ts';
 import { sceneryBox, soft } from './scenery.ts';
+import { LANDMARKS } from './cityArt.ts';
 
 /** How far a box stays clear of the outside of the walls (negative = on them). */
 function clearance(track, box) {
@@ -30,6 +31,19 @@ for (const track of Object.values(tracks)) {
     }
   });
 }
+
+test('Valencia: landmarks are known and stand behind the pavement', () => {
+  const track = tracks.valencia;
+  assert.ok(track.city.landmarks.length);
+  for (const { type, x, y, w, h } of track.city.landmarks) {
+    assert.ok(LANDMARKS[type], `${type} is not a landmark`);
+    // The bullring is round: test the square that fits inside it.
+    const by = type === 'bullring' ? w * 0.147 : 0;
+    const space = clearance(track, { x: x + by, y: y + by, w: w - 2 * by, h: h - 2 * by });
+    assert.ok(space >= 26, `${type} at ${x},${y} is ${Math.round(space)} px from a wall (needs 26)`);
+    assert.ok(x >= 0 && y >= 0 && x + w <= track.WORLD.width && y + h <= track.WORLD.height, `${type} runs off the map`);
+  }
+});
 
 test('Foundry reads its scenery from the Tiled map', () => {
   const types = new Set(tracks.foundry.scenery.map((s) => s.type));

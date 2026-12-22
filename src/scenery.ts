@@ -264,6 +264,38 @@ const tallShadow = (
     disc(c, "rgba(22, 34, 30, 0.07)", x + t * 0.7, y + t, r);
 };
 
+/** A bed of ballast with one or two lines of rails along it; returns how far
+ * down each line runs. */
+export function ballast(
+  c: Ctx,
+  x: number,
+  y: number,
+  length: number,
+  depth: number,
+  random: Random,
+) {
+  rect(c, "#7f7a70", x, y, length, depth);
+  for (let i = 0; i < (length * depth) / 6; i++)
+    rect(
+      c,
+      pick(random, ["#8d877b", "#736e64", "#9a9488"]),
+      x + random() * length,
+      y + random() * depth,
+      1,
+      1,
+    );
+  const tracks = depth >= 44 ? [depth / 2 - 11, depth / 2 + 11] : [depth / 2];
+  for (const ty of tracks.map((t) => y + t)) {
+    for (let sx = 2; sx < length; sx += 6)
+      rect(c, "#5b4a3a", x + sx, ty - 7, 2, 14);
+    rect(c, "#4d4a44", x, ty - 5, length, 2);
+    rect(c, "#4d4a44", x, ty + 3, length, 2);
+    rect(c, "#c5c8c2", x, ty - 5, length, 1);
+    rect(c, "#c5c8c2", x, ty + 3, length, 1);
+  }
+  return tracks;
+}
+
 const painters: Record<
   string,
   (c: Ctx, item: Item, random: Random, livery: Livery) => void
@@ -1212,25 +1244,7 @@ const painters: Record<
       c.translate(Math.round(w), 0);
       c.rotate(Math.PI / 2);
     }
-    rect(c, "#7f7a70", 0, 0, length, depth);
-    for (let i = 0; i < (length * depth) / 6; i++)
-      rect(
-        c,
-        pick(random, ["#8d877b", "#736e64", "#9a9488"]),
-        random() * length,
-        random() * depth,
-        1,
-        1,
-      );
-    const tracks = depth >= 44 ? [depth / 2 - 11, depth / 2 + 11] : [depth / 2];
-    for (const ty of tracks) {
-      for (let sx = 2; sx < length; sx += 6)
-        rect(c, "#5b4a3a", sx, ty - 7, 2, 14);
-      rect(c, "#4d4a44", 0, ty - 5, length, 2);
-      rect(c, "#4d4a44", 0, ty + 3, length, 2);
-      rect(c, "#c5c8c2", 0, ty - 5, length, 1);
-      rect(c, "#c5c8c2", 0, ty + 3, length, 1);
-    }
+    const tracks = ballast(c, 0, 0, length, depth, random);
     // A train: a locomotive and a rake of wagons.
     const ty = tracks[0];
     let tx = 40 + random() * Math.max(1, length * 0.3);

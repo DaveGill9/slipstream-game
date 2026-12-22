@@ -48,6 +48,7 @@ import {
   kerbPoints,
   KERB_WIDTH,
 } from "./art";
+import { painted, SURROUND } from "./trackPaint";
 import { SKILLS, type Skill } from "./bots";
 import { SmoothPixels, smooth } from "./smoothPixels";
 import {
@@ -562,7 +563,7 @@ class Race extends Phaser.Scene {
     const key = track.id + (easy ? "-easy" : "");
     if (!this.textures.exists(`track-${key}`)) this.makeTrack();
     this.trackImage ??= this.sharpen(
-      this.add.image(0, 0, "__DEFAULT").setOrigin(0),
+      this.add.image(-SURROUND, -SURROUND, "__DEFAULT").setOrigin(0),
     );
     this.trackImage.setTexture(`track-${key}`);
     this.marks?.destroy();
@@ -595,7 +596,7 @@ class Race extends Phaser.Scene {
     }
     this.fitCamera();
     this.cameras.main.setBackgroundColor(
-      track.theme === "street" ? "#8e908a" : "#6e834c",
+      track.theme === "street" ? "#b8a98c" : "#6e834c",
     );
     this.sim?.destroy();
     if (this.attracting) {
@@ -909,7 +910,7 @@ class Race extends Phaser.Scene {
     this.fitCamera();
   }
   /** The turning camera shows past the edge of the map, so it is not held
-   * inside it and the surroundings carry on in the same colour. */
+   * inside it; the picture carries on for SURROUND px (src/trackPaint.ts). */
   fitCamera() {
     const { WORLD } = this.track;
     if (!this.attracting && (this.easy || this.kartUp))
@@ -919,13 +920,11 @@ class Race extends Phaser.Scene {
   /** Paints the current track (and its bridge deck) into textures. The
    * picture itself is drawn by src/art.ts. */
   makeTrack() {
-    const { WORLD, bridge } = this.track;
+    const { bridge } = this.track;
     const key = this.track.id + (this.easy ? "-easy" : "");
-    const tex = this.textures.createCanvas(
-      `track-${key}`,
-      WORLD.width,
-      WORLD.height,
-    )!;
+    const { x, y, w, h } = painted(this.track);
+    const tex = this.textures.createCanvas(`track-${key}`, w, h)!;
+    tex.context.translate(-x, -y);
     paintTrack(tex.context, this.track, this.easy);
     tex.refresh();
     if (bridge) {
@@ -2315,8 +2314,8 @@ class Race extends Phaser.Scene {
     const key = `track-${this.track.id}${this.easy ? "-easy" : ""}`;
     if (!this.textures.exists(key)) return undefined;
     const tex = this.textures.get(key) as Phaser.Textures.CanvasTexture;
-    x = Math.floor(x);
-    y = Math.floor(y);
+    x = Math.floor(x) + SURROUND;
+    y = Math.floor(y) + SURROUND;
     if (x < 0 || y < 0 || x >= tex.width || y >= tex.height) return undefined;
     const [r, g, b] = tex.context.getImageData(x, y, 1, 1).data;
     return (r << 16) | (g << 8) | b;
