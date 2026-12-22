@@ -1485,6 +1485,7 @@ class Race extends Phaser.Scene {
         points: !!this.online,
         unfinished: this.online ? "DNF" : "RACING",
         colors: this.kartColours,
+        cars: this.cars,
       }),
       true,
     );
@@ -1560,6 +1561,7 @@ class Race extends Phaser.Scene {
         championContent(this.podium, {
           me: this.playerId,
           colors: this.kartColours,
+          cars: this.cars,
         }),
         true,
       )

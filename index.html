@@ -781,10 +781,45 @@
         max-width: 44%;
         color: #aec2c3;
       }
-      .podium-step canvas {
-        margin: auto;
-        width: min(100%, calc(87 * var(--p)));
+      /* Podium pictures (src/podiumArt.ts): two menu pixels per art pixel. */
+      .podium-car,
+      .podium-trophy,
+      .podium-medal {
+        display: block;
         image-rendering: pixelated;
+      }
+      .podium-car {
+        margin: 0 auto var(--p2);
+        width: calc(46 * var(--p));
+      }
+      .podium-trophy {
+        margin: 0 auto var(--p4);
+        width: calc(80 * var(--p));
+      }
+      .podium-medal {
+        width: calc(68 * var(--p));
+      }
+      /* A race: your medal and your result beside it. */
+      .podium-hero {
+        display: flex;
+        position: relative;
+        isolation: isolate;
+        align-items: center;
+        justify-content: center;
+        gap: var(--p16);
+        padding: var(--p8) var(--p16);
+        background: linear-gradient(#142e30, #285147 65%, #162f2d);
+        border-bottom: var(--p2) solid var(--ink);
+      }
+      .podium-plate {
+        display: grid;
+        gap: var(--p8);
+        min-width: 0;
+      }
+      .podium-plate b {
+        font-size: var(--p16);
+        font-weight: normal;
+        text-shadow: var(--p) var(--p) var(--ink);
       }
       .podium-step[data-place="1"] {
         color: #f1cc65;
@@ -820,17 +855,11 @@
         height: calc(60 * var(--p));
         background: linear-gradient(#63542e, #2d372b);
       }
-      .podium-step[data-place="3"] .podium-block {
-        height: calc(45 * var(--p));
+      .podium-step[data-place="2"] .podium-block {
+        height: calc(54 * var(--p));
       }
-      @media (prefers-reduced-motion: no-preference) {
-        .podium-step[data-place="1"] canvas {
-          animation: victory-hop 1.8s steps(5) infinite;
-        }
-        @keyframes victory-hop {
-          0%, 22%, 100% { transform: translateY(0); }
-          11% { transform: translateY(calc(-4 * var(--p))); }
-        }
+      .podium-block > * {
+        flex-shrink: 0;
       }
       .podium-fastest {
         display: flex;
