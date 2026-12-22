@@ -51,6 +51,7 @@ import {
 import { painted, SURROUND } from "./trackPaint";
 import { SKILLS, type Skill } from "./bots";
 import { SmoothPixels, smooth } from "./smoothPixels";
+import { CarPath, lineLength, linePixels } from "./speedLines";
 import {
   assignDesigns,
   carLook,
@@ -414,7 +415,8 @@ class Race extends Phaser.Scene {
   accumulator = 0;
   countdown = 0;
   debugOn = false;
-  trails!: Phaser.GameObjects.Graphics;
+  /** Where each car has just been, for its speed lines. */
+  paths: CarPath[] = [];
   /** Animated shine on the boost pads. */
   padShine!: Phaser.GameObjects.Graphics;
   /** Boost flames and drift sparks: one layer for the ground (and under
@@ -494,7 +496,6 @@ class Race extends Phaser.Scene {
       /* Storage may be disabled. */
     }
     this.skidBrush = this.make.graphics({ x: 0, y: 0 }, false);
-    this.trails = this.add.graphics().setDepth(4);
     this.padShine = this.add.graphics().setDepth(1.5);
     this.fx = [
       this.add.graphics().setDepth(4.5),
@@ -2373,6 +2374,23 @@ class Race extends Phaser.Scene {
     marks.draw(g, -marks.x, -marks.y);
     g.clear();
   }
+  /** Lines of air off the rear corners, along the path the car drove: pale,
+   * light gold in a slipstream and gold on a boost. */
+  drawSpeedLines(k: Kart, path: CarPath, speed: number) {
+    const length = lineLength(speed);
+    if (!length) return;
+    const [colour, alpha] =
+      k.boost > 0
+        ? [0xffd36b, 0.45]
+        : k.draft > 0.1
+          ? [0xf5d982, 0.36]
+          : [0xeef3e2, 0.26];
+    for (const side of [-6, 6]) {
+      const line = path.line(KART_POINTS.tail, side, length);
+      for (const { x, y, strength, layer } of linePixels(line))
+        this.fx[layer].fillStyle(colour, alpha * strength).fillRect(x, y, 1, 1);
+    }
+  }
   /** Sparks off the rear tyres while charging a drift boost. */
   drawKartFx(k: Kart) {
     const g = this.fx[this.track.layer[k.segment] === LAYER.over ? 1 : 0];
@@ -2632,7 +2650,6 @@ class Race extends Phaser.Scene {
     const player = this.sim.karts[this.playerId] || this.sim.karts[0],
       b = player.body;
     const racingNow = this.state === "race" || this.state === "pause";
-    this.trails.clear();
     for (const g of this.fx) g.clear();
     this.drawPads();
     // Knocks against walls and other karts, heard for our own kart only.
@@ -2642,6 +2659,7 @@ class Race extends Phaser.Scene {
       this.nextSmokeTime = 0;
       this.tyreSmoke = [];
       this.specks = [];
+      this.paths = [];
       Matter.Events.on(this.sim.engine, "collisionStart", (event) => {
         if (this.state !== "race" || this.replaying) return;
         const mine = `kart-${this.playerId}`;
@@ -2744,34 +2762,13 @@ class Race extends Phaser.Scene {
       const speed = Math.hypot(k.body.velocity.x, k.body.velocity.y);
       // The menu background gets speed lines and boost flames too.
       const showFx = this.state === "race" || attracting;
-      if (showFx && speed > 2.8 && !k.resetRemaining) {
-        // Drawn from where the kart is drawn, so they stay attached to it.
-        const fx = Math.cos(at.a),
-          fy = Math.sin(at.a);
-        const length = Math.min(16, (speed - 2.8) * 5);
-        for (const side of [-1, 1]) {
-          for (let segment = 0; segment < 3; segment++) {
-            const start = -KART_POINTS.tail + (length * segment) / 3;
-            const end = start + length / 3;
-            this.trails.lineStyle(
-              1,
-              k.boost > 0 ? 0xffd36b : k.draft > 0.1 ? 0xf5d982 : 0xd8e5d4,
-              (k.boost > 0 ? 0.7 : k.draft > 0.1 ? 0.45 : 0.2) *
-                (1 - segment / 3),
-            );
-            this.trails.beginPath();
-            this.trails.moveTo(
-              Math.round(at.x - fx * start - fy * side * 6),
-              Math.round(at.y - fy * start + fx * side * 6),
-            );
-            this.trails.lineTo(
-              Math.round(at.x - fx * end - fy * side * 6),
-              Math.round(at.y - fy * end + fx * side * 6),
-            );
-            this.trails.strokePath();
-          }
-        }
-      }
+      const path = (this.paths[k.id] ??= new CarPath());
+      if (showFx && !k.resetRemaining) {
+        const layer = this.track.layer[k.segment] === LAYER.over ? 1 : 0;
+        // Not the sprite: its shaking over kerbs would kink the lines.
+        path.add({ ...at, layer });
+        this.drawSpeedLines(k, path, speed);
+      } else if (this.state !== "pause") path.clear();
       if (showFx && !k.resetRemaining) this.drawKartFx(k);
       this.placeFlames(k, showFx && !k.resetRemaining);
       // A new boost (pad, drift or launch) scorches the road where it
